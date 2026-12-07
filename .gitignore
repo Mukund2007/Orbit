@@ -1,0 +1,24 @@
+# macOS / Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+
+# Android / Gradle
+build/
+.gradle/
+local.properties
+.idea/
+*.iml
+.cxx/
+
+# Secrets & Certificates
+*.jks
+*.keystore
+*.p12
+*.pem
+.env
+.env.*
+
+# OS
+.DS_Store
