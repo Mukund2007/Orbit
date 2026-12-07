@@ -5,6 +5,11 @@ options:
     macOS: "14.0"
   xcodeVersion: "27.2"
 
+packages:
+  SwiftCertificates:
+    url: https://github.com/apple/swift-certificates.git
+    from: "1.6.0"
+
 targets:
   EcoSyncMac:
     type: application
@@ -12,6 +17,9 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - path: EcoSyncMac
+    dependencies:
+      - package: SwiftCertificates
+        product: X509
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ecosync.mac

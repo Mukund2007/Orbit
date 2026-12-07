@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		528AF368395E241FE9197160 /* TLSSpike.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DB32B94FCFDCDB67FCF980 /* TLSSpike.swift */; };
+		67177D80667043F8D9A69C43 /* X509 in Frameworks */ = {isa = PBXBuildFile; productRef = 85DCAC4212E4034D0CA79419 /* X509 */; };
 		FEF37F40D3978FC7AE50D910 /* EcoSyncMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EDD19128928150854CFDF4C /* EcoSyncMacApp.swift */; };
 /* End PBXBuildFile section */
 
@@ -15,7 +17,19 @@
 		453051813333BBA378AB6B50 /* EcoSyncMac.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = EcoSyncMac.entitlements; sourceTree = "<group>"; };
 		936AEE5771A7A27E54553BCB /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		ACAC9DBDD506A989BE95C5B5 /* EcoSyncMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = EcoSyncMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C0DB32B94FCFDCDB67FCF980 /* TLSSpike.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TLSSpike.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F990787869C2B23D4AEC7DC1 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				67177D80667043F8D9A69C43 /* X509 in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		8951997CB2F46ADCD72AE75F = {
@@ -32,6 +46,7 @@
 				453051813333BBA378AB6B50 /* EcoSyncMac.entitlements */,
 				0EDD19128928150854CFDF4C /* EcoSyncMacApp.swift */,
 				936AEE5771A7A27E54553BCB /* Info.plist */,
+				C0DB32B94FCFDCDB67FCF980 /* TLSSpike.swift */,
 			);
 			path = EcoSyncMac;
 			sourceTree = "<group>";
@@ -52,6 +67,7 @@
 			buildConfigurationList = 3C61E48E2B83B83237544D6B /* Build configuration list for PBXNativeTarget "EcoSyncMac" */;
 			buildPhases = (
 				FFD88CD6A4D20277B60FB214 /* Sources */,
+				F990787869C2B23D4AEC7DC1 /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -59,6 +75,7 @@
 			);
 			name = EcoSyncMac;
 			packageProductDependencies = (
+				85DCAC4212E4034D0CA79419 /* X509 */,
 			);
 			productName = EcoSyncMac;
 			productReference = ACAC9DBDD506A989BE95C5B5 /* EcoSyncMac.app */;
@@ -88,6 +105,9 @@
 			);
 			mainGroup = 8951997CB2F46ADCD72AE75F;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				2243AC8DA22D683B72357730 /* XCRemoteSwiftPackageReference "swift-certificates" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = F570426DFC948767D479A4DD /* Products */;
 			projectDirPath = "";
@@ -104,6 +124,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				FEF37F40D3978FC7AE50D910 /* EcoSyncMacApp.swift in Sources */,
+				528AF368395E241FE9197160 /* TLSSpike.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -295,6 +316,25 @@
 			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		2243AC8DA22D683B72357730 /* XCRemoteSwiftPackageReference "swift-certificates" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-certificates.git";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.6.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		85DCAC4212E4034D0CA79419 /* X509 */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 2243AC8DA22D683B72357730 /* XCRemoteSwiftPackageReference "swift-certificates" */;
+			productName = X509;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 9B3C4C51E279BCFFB245DABA /* Project object */;
 }
