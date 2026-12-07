@@ -1,0 +1,169 @@
+# EcoSync Protocol Specification — Phase 1 (Pairing & Persistent Connection)
+
+**Protocol Version (`v`):** `1`  
+**Service Type (mDNS / Bonjour):** `_ecosync._tcp`  
+**Transport:** TLS 1.3 WebSocket (RFC 6455) over local Wi-Fi / Phone Hotspot
+
+---
+
+## 1. JSON Envelope
+
+Every WebSocket text frame is a UTF-8 JSON object matching this envelope:
+
+```json
+{
+  "v": 1,
+  "type": "hello | pair_ok | ping | pong | error | unpair",
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "ts": 1733550000000,
+  "payload": {}
+}
+```
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `v` | `Int` | Protocol version. Must be `1` for Phase 1. |
+| `type` | `String` | Message type: `hello`, `pair_ok`, `ping`, `pong`, `error`, `unpair`. |
+| `id` | `String` | Unique UUIDv4 string per message. |
+| `ts` | `Int64` | Sender Unix timestamp in milliseconds. |
+| `payload` | `Object` | Message-specific JSON object. |
+
+---
+
+## 2. QR Code Pairing Payload
+
+The QR code is **only generated while the Mac "Pair" window is open**.  
+Encoding format: UTF-8 JSON (or `ecosync://pair?d=<base64url>`).
+
+```json
+{
+  "v": 1,
+  "deviceId": "mac-uuid-v4",
+  "deviceName": "Mukund's MacBook Pro",
+  "host": "192.168.1.42",
+  "port": 8443,
+  "certFingerprint": "SHA256:AB:CD:...",
+  "pairToken": "64-char-hex-random-token"
+}
+```
+
+### Pairing Token & Rate-Limiting Rules
+- **`pairToken`** is cryptographically random (32 bytes / 64 hex chars), **single-use**, and **expires after 5 minutes**.
+- Closing the Pair window immediately invalidates any active `pairToken`.
+- Failed `hello` pairing attempts are **rate-limited**, and the Pair window **automatically closes after 3 failed attempts** (invalidating the token).
+
+---
+
+## 3. Phase 1 Messages
+
+### 3.1 `hello` (Android → Mac)
+Sent by Android immediately after the TLS WebSocket connection opens.
+
+- **Initial pairing** (using `pairToken` from QR):
+  ```json
+  {
+    "deviceId": "android-uuid-v4",
+    "deviceName": "Galaxy S24",
+    "platform": "android",
+    "appVersion": "0.1.0",
+    "pairToken": "64-char-hex-random-token"
+  }
+  ```
+- **Subsequent reconnects** (using `deviceSecret` issued in `pair_ok`):
+  ```json
+  {
+    "deviceId": "android-uuid-v4",
+    "deviceName": "Galaxy S24",
+    "platform": "android",
+    "appVersion": "0.1.0",
+    "deviceSecret": "64-char-hex-32-byte-secret"
+  }
+  ```
+  *Note: Exactly one of `pairToken` or `deviceSecret` must be present.*
+
+### 3.2 `pair_ok` (Mac → Android)
+Sent by Mac when `hello` is accepted.
+
+- On **initial pairing**, Mac generates a random 32-byte `deviceSecret` (64 hex chars), sends it in `pair_ok`, and stores **only a cryptographic hash** (SHA-256) of `deviceSecret` alongside `deviceId` and `deviceName`.
+- On **reconnect**, `deviceSecret` may be omitted (or `null`) since Android already holds it.
+
+```json
+{
+  "deviceId": "mac-uuid-v4",
+  "deviceName": "Mukund's MacBook Pro",
+  "sessionId": "session-uuid-v4",
+  "heartbeatIntervalMs": 15000,
+  "deviceSecret": "64-char-hex-32-byte-secret-on-initial-pair-only"
+}
+```
+
+### 3.3 `ping` (Android → Mac)
+Sent by Android every **15,000 ms** (`15s`).
+
+```json
+{
+  "seq": 42
+}
+```
+
+### 3.4 `pong` (Mac → Android)
+Sent by Mac immediately in response to `ping`, echoing `seq`.
+
+```json
+{
+  "seq": 42
+}
+```
+
+### 3.5 `error` (Mac ↔ Android)
+Sent when a message or handshake fails before closing (if `fatal: true`).
+
+```json
+{
+  "code": "INVALID_TOKEN | TOKEN_EXPIRED | RATE_LIMITED | UNAUTHORIZED | UNSUPPORTED_VERSION | BAD_ENVELOPE | INTERNAL_ERROR",
+  "message": "Human-readable description",
+  "fatal": true
+}
+```
+
+### 3.6 `unpair` (Mac ↔ Android)
+Sent when the user triggers **Unpair** on either device.
+- Payload:
+  ```json
+  {
+    "reason": "user_requested"
+  }
+  ```
+- **Behavior**:
+  1. Initiating side sends `unpair` (if currently connected), closes the WebSocket, and deletes all stored pairing credentials (`deviceId`, `deviceSecret`/hash, `certFingerprint`, `host`).
+  2. Receiving side deletes all stored pairing credentials for that peer and closes the connection.
+  3. If the peer is offline when Unpair is triggered, the initiating side still deletes local credentials immediately; if the peer later attempts to reconnect, the Mac rejects `hello` with `UNAUTHORIZED` (`fatal: true`), prompting Android to clear its local pairing state.
+
+---
+
+## 4. Heartbeat, Dead-Connection & Reconnect Rules
+
+- **Heartbeat Direction**:
+  - Android sends `ping` every **15s**.
+  - Mac replies with `pong`.
+- **Dead-Connection Detection**:
+  - **Android**: If no `pong` arrives within **10s** of sending `ping`, Android closes the WebSocket and initiates reconnect.
+  - **Mac**: If no inbound frame (`ping` or any valid frame) is received for **35s**, Mac closes the connection and marks the device Disconnected.
+- **Android Reconnect & Discovery**:
+  - Exponential backoff: `1s → 2s → 4s → 8s → 16s → 30s` (cap).
+  - Reset backoff immediately on `ConnectivityManager.NetworkCallback` Wi-Fi availability/change events.
+  - Use `NsdManager` (`_ecosync._tcp`) to resolve the Mac's current LAN IP and port (falling back to the last known host/port when mDNS is unavailable, e.g. phone hotspot).
+
+---
+
+## 5. Security & Credential Storage Requirements
+
+1. **TLS Certificate Pinning (Android)**:
+   - Pin the Mac's self-signed X.509 certificate **SHA-256 fingerprint** (`certFingerprint`) obtained from the QR code.
+   - **Never** use a trust-all `X509TrustManager`.
+   - `HostnameVerifier` may skip hostname matching **only** because the connection is authenticated via the pinned certificate fingerprint.
+2. **Credential Storage**:
+   - **macOS**: Store the TLS identity (`SecIdentity`) and paired device secret hash in macOS **Keychain**.
+   - **Android**: Store `deviceSecret`, `certFingerprint`, and peer metadata in **Android Keystore-backed** encrypted storage (not plain `SharedPreferences`; avoid deprecated `EncryptedSharedPreferences` in favor of a currently supported Android Keystore AES-GCM wrapper or DataStore + Keystore AEAD).
+3. **Logging Discipline**:
+   - **Never** log `pairToken`, `deviceSecret`, or full certificate fingerprints outside `DEBUG` builds.
