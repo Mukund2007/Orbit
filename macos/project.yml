@@ -1,0 +1,38 @@
+name: EcoSyncMac
+options:
+  bundleIdPrefix: com.ecosync
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+
+targets:
+  EcoSyncMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: EcoSyncMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ecosync.mac
+        PRODUCT_NAME: EcoSyncMac
+        SWIFT_VERSION: "5.0"
+        ENABLE_APP_SANDBOX: YES
+        CODE_SIGN_STYLE: Automatic
+        COMBINE_HIDPI_IMAGES: YES
+    info:
+      path: EcoSyncMac/Info.plist
+      properties:
+        CFBundleDisplayName: EcoSync
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSUIElement: true
+        NSLocalNetworkUsageDescription: "EcoSync uses your local Wi-Fi network to discover and securely connect to your paired Android device."
+        NSBonjourServices:
+          - _ecosync._tcp
+    entitlements:
+      path: EcoSyncMac/EcoSyncMac.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.server: true
+        com.apple.security.network.client: true
