@@ -167,3 +167,20 @@ Sent when the user triggers **Unpair** on either device.
    - **Android**: Store `deviceSecret`, `certFingerprint`, and peer metadata in **Android Keystore-backed** encrypted storage (not plain `SharedPreferences`; avoid deprecated `EncryptedSharedPreferences` in favor of a currently supported Android Keystore AES-GCM wrapper or DataStore + Keystore AEAD).
 3. **Logging Discipline**:
    - **Never** log `pairToken`, `deviceSecret`, or full certificate fingerprints outside `DEBUG` builds.
+
+---
+
+## 6. Platform Targets & Compatibility Notes
+
+### macOS Deployment Target: `14.0` (Sonoma)
+Lowering `MACOSX_DEPLOYMENT_TARGET` below `14.0` would break or require backporting:
+- **`Observation` (`@Observable`)** and modern SwiftUI state observation (introduced in macOS 14.0; <14.0 requires `ObservableObject` / `@Published`).
+- **`SettingsLink` / SwiftUI `MenuBarExtra` refinements** (`MenuBarExtra` was introduced in macOS 13.0; `SettingsLink` and macOS 14 window/menu-bar activation behaviors require macOS 14.0+).
+- **`swift-certificates` (`X509`) & Swift Concurrency** baseline features aligned with macOS 14 SDK.
+
+### Android `minSdk`: `26` (Android 8.0 Oreo)
+**Justification:**
+- **API 26+** natively provides `startForegroundService()` and `NotificationChannel` (required for reliable long-lived background WebSocket connections), `ConnectivityManager.registerDefaultNetworkCallback` (API 24+), and hardware-backed Android Keystore `AES/GCM/NoPadding` (`KeyGenParameterSpec`, API 23+).
+- CameraX and ML Kit / ZXing QR scanning, OkHttp TLS pinning, and `NsdManager` all work cleanly on API 26+ without legacy pre-Oreo background service workarounds.
+- Covers >97% of active Android devices while keeping the codebase free of pre-API-26 compatibility branches.
+
