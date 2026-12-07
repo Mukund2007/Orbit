@@ -3,7 +3,7 @@ options:
   bundleIdPrefix: com.ecosync
   deploymentTarget:
     macOS: "14.0"
-  xcodeVersion: "16.0"
+  xcodeVersion: "27.2"
 
 targets:
   EcoSyncMac:
@@ -19,6 +19,7 @@ targets:
         SWIFT_VERSION: "5.0"
         ENABLE_APP_SANDBOX: YES
         CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: L47B2TX5FK
         COMBINE_HIDPI_IMAGES: YES
     info:
       path: EcoSyncMac/Info.plist
