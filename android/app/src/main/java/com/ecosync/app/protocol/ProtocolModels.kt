@@ -17,19 +17,24 @@ data class PairingQrPayload(
     val pairToken: String,
 ) {
     companion object {
+        private val SHA256_COLON_HEX = Regex("^([0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$")
+
         fun parse(rawJson: String): PairingQrPayload {
             val obj = JSONObject(rawJson)
-            val v = obj.getInt("v")
-            require(v == EcoSyncProtocol.VERSION) { "Unsupported QR version: $v" }
-            val port = obj.getInt("port")
-            require(port in 1..65535) { "Invalid port: $port" }
+            val vRaw = obj.opt("v")
+            require(vRaw is Int && vRaw == EcoSyncProtocol.VERSION) { "Unsupported QR version: $vRaw" }
+            val portRaw = obj.opt("port")
+            require(portRaw is Int && portRaw in 1..65535) { "Invalid port: $portRaw" }
+            val certFingerprint = obj.getString("certFingerprint").also { require(it.isNotBlank()) }
+            val normalizedFp = certFingerprint.trim().removePrefix("SHA256:")
+            require(SHA256_COLON_HEX.matches(normalizedFp)) { "Malformed certFingerprint" }
             return PairingQrPayload(
-                v = v,
+                v = vRaw,
                 deviceId = obj.getString("deviceId").also { require(it.isNotBlank()) },
                 deviceName = obj.getString("deviceName").also { require(it.isNotBlank()) },
                 host = obj.getString("host").also { require(it.isNotBlank()) },
-                port = port,
-                certFingerprint = obj.getString("certFingerprint").also { require(it.isNotBlank()) },
+                port = portRaw,
+                certFingerprint = certFingerprint,
                 pairToken = obj.getString("pairToken").also { require(it.isNotBlank()) },
             )
         }

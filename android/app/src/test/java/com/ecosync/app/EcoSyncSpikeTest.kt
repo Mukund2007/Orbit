@@ -23,6 +23,8 @@ import javax.security.auth.x500.X500Principal
 
 class EcoSyncSpikeTest {
 
+    private val validFingerprint = (0 until 32).joinToString(":") { "%02X".format(it) }
+
     @Test
     fun qrAndEnvelopeParsing() {
         val qrJson = """
@@ -32,7 +34,7 @@ class EcoSyncSpikeTest {
               "deviceName": "Test MacBook",
               "host": "10.0.0.5",
               "port": 8765,
-              "certFingerprint": "AA:BB:CC",
+              "certFingerprint": "$validFingerprint",
               "pairToken": "tok-abc"
             }
         """.trimIndent()
@@ -118,7 +120,7 @@ class EcoSyncSpikeTest {
 
             val qr = PairingQrPayload.parse(
                 """
-                {"v":1,"deviceId":"mac-1","deviceName":"Mac","host":"10.0.0.2","port":8765,"certFingerprint":"AA:BB","pairToken":"$secretToken"}
+                {"v":1,"deviceId":"mac-1","deviceName":"Mac","host":"10.0.0.2","port":8765,"certFingerprint":"$validFingerprint","pairToken":"$secretToken"}
                 """.trimIndent(),
             )
             EcoSyncLogger.log("Pair", "Parsed QR for ${qr.deviceName}")
@@ -144,6 +146,38 @@ class EcoSyncSpikeTest {
             assertFalse("deviceSecret leaked into logs!", allLogs.contains(secretDevice))
         } finally {
             EcoSyncLogger.sink = originalSink
+        }
+    }
+
+    @Test
+    fun qrParserRejectsPortZeroAndOutOfRangeAndNonInt() {
+        val badPorts = listOf("0", "-1", "65536", "\"8765\"", "8765.5", "null")
+        for (badPort in badPorts) {
+            val json = """
+                {"v":1,"deviceId":"mac-1","deviceName":"Mac","host":"10.0.0.2","port":$badPort,"certFingerprint":"$validFingerprint","pairToken":"tok-1"}
+            """.trimIndent()
+            try {
+                PairingQrPayload.parse(json)
+                fail("Expected rejection for port=$badPort")
+            } catch (_: Exception) {
+                // Expected
+            }
+        }
+    }
+
+    @Test
+    fun qrParserRejectsMalformedFingerprint() {
+        val badFps = listOf("not-a-fp", "AA:BB:CC", validFingerprint.replace("00:", "ZZ:"))
+        for (badFp in badFps) {
+            val json = """
+                {"v":1,"deviceId":"mac-1","deviceName":"Mac","host":"10.0.0.2","port":8765,"certFingerprint":"$badFp","pairToken":"tok-1"}
+            """.trimIndent()
+            try {
+                PairingQrPayload.parse(json)
+                fail("Expected rejection for fingerprint=$badFp")
+            } catch (_: Exception) {
+                // Expected
+            }
         }
     }
 }
