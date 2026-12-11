@@ -55,49 +55,54 @@ final class EcoSyncServerTests: XCTestCase {
         )
     }
 
+    private func makeServer(store: PairingStore, idleTimeout: TimeInterval = 10.0) throws -> EcoSyncServer {
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.idleTimeout = idleTimeout
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        return server
+    }
+
+    private func pairClient(server: EcoSyncServer, store: PairingStore, deviceId: String = "android-1") async throws -> (LoopbackClient, String) {
+        let token = store.openPairingWindow()
+        let client = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: deviceId, deviceName: "Galaxy S24", platform: "android", appVersion: "0.1.0",
+            pairToken: token, deviceSecret: nil
+        )))
+        let pairOk: Envelope<PairOkPayload> = try await client.receive(Envelope<PairOkPayload>.self)
+        XCTAssertEqual(pairOk.type, .pairOk)
+        let secret = try XCTUnwrap(pairOk.payload.deviceSecret)
+        return (client, secret)
+    }
+
     // MARK: - Unit Tests (PairingStore)
 
-    func testPairTokenExpiryAndSingleUse() {
+    func testPairTokenExpiryViaInjectedClock() {
         var fakeNow = Date(timeIntervalSince1970: 1_700_000_000)
         let store = makeStore(pairTokenTTL: 300, nowProvider: { fakeNow })
 
         let token = store.openPairingWindow()
         XCTAssertTrue(store.isPairingWindowOpen)
 
-        // Advance past 5 minutes -> TOKEN_EXPIRED
         fakeNow = fakeNow.addingTimeInterval(301)
         let expiredRes = store.handleHello(HelloPayload(
             deviceId: "android-1", deviceName: "Galaxy", platform: "android", appVersion: "0.1.0",
             pairToken: token, deviceSecret: nil
         ))
-        guard case .rejected(let expCode, _) = expiredRes else {
+        guard case .rejected(let code, _) = expiredRes else {
             return XCTFail("Expected TOKEN_EXPIRED")
         }
-        XCTAssertEqual(expCode, "TOKEN_EXPIRED")
+        XCTAssertEqual(code, "TOKEN_EXPIRED")
         XCTAssertFalse(store.isPairingWindowOpen)
-
-        // Reopen, pair once, then reuse token -> rejected
-        let freshToken = store.openPairingWindow()
-        let okRes = store.handleHello(HelloPayload(
-            deviceId: "android-1", deviceName: "Galaxy", platform: "android", appVersion: "0.1.0",
-            pairToken: freshToken, deviceSecret: nil
-        ))
-        guard case .paired(let record, let issuedSecret) = okRes else {
-            return XCTFail("Expected .paired")
-        }
-        XCTAssertEqual(issuedSecret.count, 64)
-        XCTAssertEqual(record.deviceSecretHash, PairingStore.sha256Hex(issuedSecret))
-        XCTAssertNotEqual(record.deviceSecretHash, issuedSecret)
-
-        // Reusing same token must fail
-        let reuseRes = store.handleHello(HelloPayload(
-            deviceId: "android-2", deviceName: "Other", platform: "android", appVersion: "0.1.0",
-            pairToken: freshToken, deviceSecret: nil
-        ))
-        guard case .rejected(let reuseCode, _) = reuseRes else {
-            return XCTFail("Expected rejection on reused token")
-        }
-        XCTAssertEqual(reuseCode, "INVALID_TOKEN")
     }
 
     func testLockoutAfterThreeFailedHellos() {
@@ -122,127 +127,140 @@ final class EcoSyncServerTests: XCTestCase {
         }
     }
 
-    // MARK: - Loopback TLS WebSocket Integration Tests
+    // MARK: - Individual Loopback TLS WebSocket Tests
 
-    func testFullLoopbackLifecycle() async throws {
-        let store = makeStore(failureCooldown: 0)
-        var config = EcoSyncServer.Configuration()
-        config.preferredPort = 0 // ephemeral port for isolated test
-        config.idleTimeout = 10.0
-        config.enableSystemMonitors = false
-        config.enableBonjour = false
+    func testValidPair() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
 
-        let server = EcoSyncServer(
-            identity: certBundle.identity,
-            fingerprint: certBundle.fingerprint,
-            pairingStore: store,
-            config: config
-        )
-        try server.start()
+        let (client, secret) = try await pairClient(server: server, store: store)
+        XCTAssertEqual(secret.count, 64)
+        XCTAssertEqual(store.pairedDevice?.deviceSecretHash, PairingStore.sha256Hex(secret))
+        XCTAssertNotEqual(store.pairedDevice?.deviceSecretHash, secret)
+        client.close()
+    }
+
+    func testPingPong() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let (client, _) = try await pairClient(server: server, store: store)
+        try await client.send(Envelope(type: .ping, payload: PingPayload(seq: 7)))
+        let pong: Envelope<PongPayload> = try await client.receive(Envelope<PongPayload>.self)
+        XCTAssertEqual(pong.type, .pong)
+        XCTAssertEqual(pong.payload.seq, 7)
+        client.close()
+    }
+
+    func testReusedTokenRejected() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
         defer { server.stop() }
 
         let token = store.openPairingWindow()
-
-        // 1. Valid pair
         let client1 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
         try await client1.send(Envelope(type: .hello, payload: HelloPayload(
             deviceId: "android-1", deviceName: "Galaxy S24", platform: "android", appVersion: "0.1.0",
             pairToken: token, deviceSecret: nil
         )))
-        let pairOk: Envelope<PairOkPayload> = try await client1.receive(Envelope<PairOkPayload>.self)
-        XCTAssertEqual(pairOk.type, .pairOk)
-        let deviceSecret = try XCTUnwrap(pairOk.payload.deviceSecret)
-        XCTAssertEqual(deviceSecret.count, 64)
-
-        // 2. Ping -> Pong
-        try await client1.send(Envelope(type: .ping, payload: PingPayload(seq: 7)))
-        let pong: Envelope<PongPayload> = try await client1.receive(Envelope<PongPayload>.self)
-        XCTAssertEqual(pong.type, .pong)
-        XCTAssertEqual(pong.payload.seq, 7)
+        let _: Envelope<PairOkPayload> = try await client1.receive(Envelope<PairOkPayload>.self)
         client1.close()
 
-        // 3. Reused token rejected
-        let clientReuse = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
-        try await clientReuse.send(Envelope(type: .hello, payload: HelloPayload(
-            deviceId: "android-1", deviceName: "Galaxy S24", platform: "android", appVersion: "0.1.0",
+        let client2 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client2.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "android-2", deviceName: "Other", platform: "android", appVersion: "0.1.0",
             pairToken: token, deviceSecret: nil
         )))
-        let reuseErr: Envelope<ErrorPayload> = try await clientReuse.receive(Envelope<ErrorPayload>.self)
-        XCTAssertEqual(reuseErr.type, .error)
-        XCTAssertEqual(reuseErr.payload.code, "INVALID_TOKEN")
-        clientReuse.close()
+        let err: Envelope<ErrorPayload> = try await client2.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(err.type, .error)
+        XCTAssertEqual(err.payload.code, "INVALID_TOKEN")
+        client2.close()
+    }
 
-        // 4. Wrong deviceSecret rejected
-        let clientWrongSecret = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
-        try await clientWrongSecret.send(Envelope(type: .hello, payload: HelloPayload(
-            deviceId: "android-1", deviceName: "Galaxy S24", platform: "android", appVersion: "0.1.0",
-            pairToken: nil, deviceSecret: String(repeating: "a", count: 64)
-        )))
-        let secretErr: Envelope<ErrorPayload> = try await clientWrongSecret.receive(Envelope<ErrorPayload>.self)
-        XCTAssertEqual(secretErr.type, .error)
-        XCTAssertEqual(secretErr.payload.code, "UNAUTHORIZED")
-        clientWrongSecret.close()
+    func testWrongDeviceSecretRejected() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
 
-        // 5. Reconnect with valid deviceSecret
+        let (client1, _) = try await pairClient(server: server, store: store)
+        client1.close()
+
         let client2 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
         try await client2.send(Envelope(type: .hello, payload: HelloPayload(
             deviceId: "android-1", deviceName: "Galaxy S24", platform: "android", appVersion: "0.1.0",
-            pairToken: nil, deviceSecret: deviceSecret
+            pairToken: nil, deviceSecret: String(repeating: "a", count: 64)
+        )))
+        let err: Envelope<ErrorPayload> = try await client2.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(err.type, .error)
+        XCTAssertEqual(err.payload.code, "UNAUTHORIZED")
+        client2.close()
+    }
+
+    func testReconnectWithDeviceSecret() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let (client1, secret) = try await pairClient(server: server, store: store)
+        client1.close()
+
+        let client2 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client2.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "android-1", deviceName: "Galaxy S24", platform: "android", appVersion: "0.1.0",
+            pairToken: nil, deviceSecret: secret
         )))
         let reconOk: Envelope<PairOkPayload> = try await client2.receive(Envelope<PairOkPayload>.self)
         XCTAssertEqual(reconOk.type, .pairOk)
         XCTAssertNil(reconOk.payload.deviceSecret)
+        client2.close()
+    }
 
-        // 6. Simulated NWPathMonitor path change restarts listener & accepts new connection
+    func testListenerRestartAfterSimulatedPathChange() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let (client1, secret) = try await pairClient(server: server, store: store)
+        client1.close()
+
         let prevRestarts = server.restartCount
         server.simulatePathChangeForTesting()
         try await Task.sleep(nanoseconds: 500_000_000)
         XCTAssertGreaterThan(server.restartCount, prevRestarts)
         XCTAssertGreaterThan(server.boundPort, 0)
 
-        let client3 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
-        try await client3.send(Envelope(type: .hello, payload: HelloPayload(
+        let client2 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client2.send(Envelope(type: .hello, payload: HelloPayload(
             deviceId: "android-1", deviceName: "Galaxy S24", platform: "android", appVersion: "0.1.0",
-            pairToken: nil, deviceSecret: deviceSecret
+            pairToken: nil, deviceSecret: secret
         )))
-        let afterRestartOk: Envelope<PairOkPayload> = try await client3.receive(Envelope<PairOkPayload>.self)
-        XCTAssertEqual(afterRestartOk.type, .pairOk)
+        let ok: Envelope<PairOkPayload> = try await client2.receive(Envelope<PairOkPayload>.self)
+        XCTAssertEqual(ok.type, .pairOk)
+        client2.close()
+    }
 
-        // 7. Mac-initiated unpair notifies client and clears credentials
+    func testUnpair() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let (client, _) = try await pairClient(server: server, store: store)
         server.unpairConnectedClient()
-        let unpairMsg: Envelope<UnpairPayload> = try await client3.receive(Envelope<UnpairPayload>.self)
+        let unpairMsg: Envelope<UnpairPayload> = try await client.receive(Envelope<UnpairPayload>.self)
         XCTAssertEqual(unpairMsg.type, .unpair)
         try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertNil(store.pairedDevice)
-        client3.close()
+        client.close()
     }
 
     func testIdleConnectionClosesAfterShortTimeout() async throws {
         let store = makeStore()
-        var config = EcoSyncServer.Configuration()
-        config.preferredPort = 0
-        config.idleTimeout = 0.5
-        config.enableSystemMonitors = false
-        config.enableBonjour = false
-
-        let server = EcoSyncServer(
-            identity: certBundle.identity,
-            fingerprint: certBundle.fingerprint,
-            pairingStore: store,
-            config: config
-        )
-        try server.start()
+        let server = try makeServer(store: store, idleTimeout: 0.5)
         defer { server.stop() }
 
-        let token = store.openPairingWindow()
-        let client = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
-        try await client.send(Envelope(type: .hello, payload: HelloPayload(
-            deviceId: "android-idle", deviceName: "Idle Phone", platform: "android", appVersion: "0.1.0",
-            pairToken: token, deviceSecret: nil
-        )))
-        let _: Envelope<PairOkPayload> = try await client.receive(Envelope<PairOkPayload>.self)
-
-        // Wait past 0.5s idle timeout and verify server closed the connection
+        let (client, _) = try await pairClient(server: server, store: store, deviceId: "android-idle")
         try await Task.sleep(nanoseconds: 900_000_000)
         do {
             let _: Envelope<PongPayload> = try await client.receive(Envelope<PongPayload>.self)
@@ -277,6 +295,7 @@ private final class LoopbackClient {
         }, DispatchQueue.global())
 
         let wsOptions = NWProtocolWebSocket.Options()
+        wsOptions.maximumMessageSize = 262_144
         let params = NWParameters(tls: tlsOptions)
         params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
@@ -311,6 +330,10 @@ private final class LoopbackClient {
 
     func send<P: Codable>(_ envelope: Envelope<P>) async throws {
         let data = try JSONEncoder().encode(envelope)
+        try await sendRaw(data)
+    }
+
+    func sendRaw(_ data: Data) async throws {
         let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
         let ctx = NWConnection.ContentContext(identifier: "ws-text", metadata: [metadata])
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
