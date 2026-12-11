@@ -1,11 +1,16 @@
 package com.ecosync.app
 
+import com.ecosync.app.data.ClipboardSyncHelper
 import com.ecosync.app.diagnostics.DiagnosticsRingBuffer
 import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdMatcher
+import com.ecosync.app.protocol.BinaryChunkCodec
+import com.ecosync.app.protocol.ClipSetPayload
 import com.ecosync.app.protocol.EnvelopeBuilder
 import com.ecosync.app.protocol.EnvelopeHeader
+import com.ecosync.app.protocol.FileCompletePayload
+import com.ecosync.app.protocol.FileOfferPayload
 import com.ecosync.app.protocol.PairOkPayload
 import com.ecosync.app.protocol.PairingQrPayload
 import com.ecosync.app.security.EcoSyncLogger
@@ -224,6 +229,58 @@ class EcoSyncSpikeTest {
         assertEquals(200, snap.size)
         assertEquals("event-51", snap.first().message)
         assertEquals("event-250", snap.last().message)
+    }
+
+    @Test
+    fun binaryChunkCodecRoundTripAndFileNameSanitization() {
+        val id = java.util.UUID.randomUUID()
+        val payload = "android-chunk-bytes".toByteArray()
+        val encoded = BinaryChunkCodec.encode(id, 49_152L, payload)
+        val decoded = BinaryChunkCodec.decode(encoded)!!
+        assertEquals(id, decoded.transferId)
+        assertEquals(49_152L, decoded.offset)
+        assertEquals("android-chunk-bytes", String(decoded.chunk))
+        assertEquals("photo.jpg", BinaryChunkCodec.sanitizeFileName("../../path/photo.jpg"))
+    }
+
+    @Test
+    fun clipboardLoopPreventionIgnoresSelfAndDuplicateHash() {
+        val helper = ClipboardSyncHelper("android-self")
+        val first = helper.prepareLocalClip("Hello Mac")!!
+        assertEquals("android-self", first.originDeviceId)
+        // Duplicate local hash ignored
+        assertEquals(null, helper.prepareLocalClip("Hello Mac"))
+
+        // Self-originated remote clip ignored
+        assertFalse(helper.shouldApplyRemote(first))
+
+        // Valid remote clip applied once, duplicate ignored
+        val remoteText = "From Mac"
+        val remoteClip = ClipSetPayload(
+            mimeType = "text/plain",
+            text = remoteText,
+            sha256 = BinaryChunkCodec.sha256Hex(remoteText.toByteArray()),
+            originDeviceId = "mac-1",
+        )
+        assertTrue(helper.shouldApplyRemote(remoteClip))
+        assertFalse(helper.shouldApplyRemote(remoteClip))
+    }
+
+    @Test
+    fun phase2EnvelopeParsingAndBuilding() {
+        val offer = FileOfferPayload("tx-1", "doc.pdf", 2048L, "application/pdf", "abcd")
+        val offerJson = EnvelopeBuilder.buildFileOffer(offer)
+        val header = EnvelopeHeader.parse(offerJson)
+        assertEquals("file_offer", header.type)
+        val parsedOffer = FileOfferPayload.fromJson(header.payload)
+        assertEquals("doc.pdf", parsedOffer.fileName)
+        assertEquals(2048L, parsedOffer.sizeBytes)
+
+        val completeJson = EnvelopeBuilder.buildFileComplete("tx-1", "abcd", true)
+        val cHeader = EnvelopeHeader.parse(completeJson)
+        assertEquals("file_complete", cHeader.type)
+        val parsedComplete = FileCompletePayload.fromJson(cHeader.payload)
+        assertTrue(parsedComplete.ok)
     }
 }
 

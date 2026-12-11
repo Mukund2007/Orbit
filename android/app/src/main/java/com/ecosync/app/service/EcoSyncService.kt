@@ -16,19 +16,27 @@ import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.ecosync.app.MainActivity
+import com.ecosync.app.data.ClipboardSyncHelper
 import com.ecosync.app.data.KeystoreCredentialStore
 import com.ecosync.app.data.PairedMacCredentials
 import com.ecosync.app.diagnostics.DiagnosticsLog
+import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdDiscovery
+import com.ecosync.app.network.TransferProgress
+import com.ecosync.app.protocol.ClipSetPayload
 import com.ecosync.app.protocol.EnvelopeBuilder
 import com.ecosync.app.protocol.EnvelopeHeader
 import com.ecosync.app.protocol.ErrorPayload
+import com.ecosync.app.protocol.FileCompletePayload
+import com.ecosync.app.protocol.FileOfferPayload
 import com.ecosync.app.protocol.PairOkPayload
 import com.ecosync.app.protocol.PairingQrPayload
 import com.ecosync.app.security.EcoSyncLogger
@@ -41,6 +49,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import java.net.InetAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -70,6 +80,9 @@ data class ServiceStatusSnapshot(
     val lastHeartbeatMs: Long? = null,
     val lastLatencyMs: Long? = null,
     val backoffAttempt: Int = 0,
+    val autoSyncClipboard: Boolean = true,
+    val transferProgress: TransferProgress? = null,
+    val lastReceivedFileName: String? = null,
 )
 
 class EcoSyncService : Service() {
@@ -82,6 +95,10 @@ class EcoSyncService : Service() {
     private lateinit var store: KeystoreCredentialStore
     private lateinit var nsdDiscovery: NsdDiscovery
     private lateinit var connectivityManager: ConnectivityManager
+    private lateinit var clipboardHelper: ClipboardSyncHelper
+    private lateinit var fileTransferManager: AndroidFileTransferManager
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
     private var wifiManager: WifiManager? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -133,6 +150,16 @@ class EcoSyncService : Service() {
         super.onCreate()
         store = KeystoreCredentialStore(applicationContext)
         nsdDiscovery = NsdDiscovery(applicationContext)
+        clipboardHelper = ClipboardSyncHelper(store.getOrCreateAndroidDeviceId())
+        fileTransferManager = AndroidFileTransferManager(
+            context = applicationContext,
+            onProgress = { progress ->
+                updateStatus(transferProgress = progress)
+            },
+            onFileSaved = { fileName ->
+                updateStatus(lastReceivedFileName = fileName)
+            },
+        )
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
@@ -178,6 +205,8 @@ class EcoSyncService : Service() {
         }
         closeActiveSocket(1000, "service_destroyed")
         releaseWifiLock()
+        fileTransferManager.cancelAll()
+        ioExecutor.shutdownNow()
         scheduler.shutdownNow()
         super.onDestroy()
     }
@@ -255,6 +284,7 @@ class EcoSyncService : Service() {
         }
         closeActiveSocket(1000, "unpaired")
         store.clearPairedCredentials()
+        fileTransferManager.cancelAll()
         releaseWifiLock()
         updateStatus(
             phase = ConnectionPhase.IDLE,
@@ -266,6 +296,46 @@ class EcoSyncService : Service() {
         )
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    fun setAutoSyncClipboard(enabled: Boolean) {
+        updateStatus(autoSyncClipboard = enabled)
+    }
+
+    fun sendCurrentClipboard() {
+        val ws = activeSocket ?: return
+        mainHandler.post {
+            val clip = clipboardHelper.readSystemClipboard(applicationContext) ?: return@post
+            val msg = EnvelopeBuilder.buildClipSet(clip)
+            EcoSyncLogger.logEnvelope("SEND", "clip_set", "clip")
+            if (ws.send(msg)) {
+                DiagnosticsLog.record("Clip", "Sent clipboard (${clip.text.length} chars)")
+            }
+        }
+    }
+
+    fun sendTextToMac(text: String) {
+        val ws = activeSocket ?: return
+        val clip = clipboardHelper.prepareLocalClip(text) ?: return
+        val msg = EnvelopeBuilder.buildClipSet(clip)
+        EcoSyncLogger.logEnvelope("SEND", "clip_set", "share")
+        if (ws.send(msg)) {
+            DiagnosticsLog.record("Clip", "Shared text (${clip.text.length} chars)")
+        }
+    }
+
+    fun sendFileUri(uri: android.net.Uri) {
+        val ws = activeSocket ?: return
+        ioExecutor.execute {
+            val offer = fileTransferManager.prepareOutbound(uri)
+            if (offer == null) {
+                DiagnosticsLog.record("File", "Failed to read selected file (or >500 MB)")
+                return@execute
+            }
+            val msg = EnvelopeBuilder.buildFileOffer(offer)
+            EcoSyncLogger.logEnvelope("SEND", "file_offer", offer.transferId)
+            ws.send(msg)
+        }
     }
 
     // MARK: - Discovery & Connection
@@ -355,6 +425,10 @@ class EcoSyncService : Service() {
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 handleInboundMessage(webSocket, text, host, port, fingerprint, androidId)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                fileTransferManager.handleBinaryChunk(bytes.toByteArray())
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -474,6 +548,50 @@ class EcoSyncService : Service() {
                         closeActiveSocket(1002, err.code)
                         handleDisconnect("${err.code}: ${err.message}")
                     }
+                }
+
+                "clip_set" -> {
+                    if (!_status.value.autoSyncClipboard) return
+                    val clip = ClipSetPayload.fromJson(header.payload)
+                    mainHandler.post {
+                        if (clipboardHelper.applyToSystemClipboard(applicationContext, clip)) {
+                            DiagnosticsLog.record("Clip", "Applied Mac clipboard (${clip.text.length} chars)")
+                        }
+                    }
+                }
+
+                "file_offer" -> {
+                    val offer = FileOfferPayload.fromJson(header.payload)
+                    val (accepted, rejectReason) = fileTransferManager.handleOffer(offer)
+                    if (accepted) {
+                        webSocket.send(EnvelopeBuilder.buildFileAccept(offer.transferId))
+                    } else {
+                        webSocket.send(EnvelopeBuilder.buildFileReject(offer.transferId, rejectReason ?: "rejected"))
+                    }
+                }
+
+                "file_accept" -> {
+                    val transferId = header.payload.getString("transferId")
+                    ioExecutor.execute {
+                        fileTransferManager.streamOutbound(
+                            transferId = transferId,
+                            sendBinary = { frame -> webSocket.send(frame.toByteString()) },
+                            sendComplete = { sha, ok ->
+                                webSocket.send(EnvelopeBuilder.buildFileComplete(transferId, sha, ok))
+                            },
+                        )
+                    }
+                }
+
+                "file_reject" -> {
+                    val transferId = header.payload.getString("transferId")
+                    fileTransferManager.cancelOutbound(transferId)
+                    DiagnosticsLog.record("File", "Mac rejected transfer $transferId")
+                }
+
+                "file_complete" -> {
+                    val complete = FileCompletePayload.fromJson(header.payload)
+                    fileTransferManager.handleComplete(complete)
                 }
             }
         } catch (e: Exception) {
@@ -662,12 +780,15 @@ class EcoSyncService : Service() {
     }
 
     private fun updateStatus(
-        phase: ConnectionPhase,
-        detail: String,
+        phase: ConnectionPhase = _status.value.phase,
+        detail: String = _status.value.detail,
         pairedMacName: String? = _status.value.pairedMacName,
         lastHeartbeatMs: Long? = _status.value.lastHeartbeatMs,
         lastLatencyMs: Long? = _status.value.lastLatencyMs,
         backoffAttempt: Int = _status.value.backoffAttempt,
+        autoSyncClipboard: Boolean = _status.value.autoSyncClipboard,
+        transferProgress: TransferProgress? = _status.value.transferProgress,
+        lastReceivedFileName: String? = _status.value.lastReceivedFileName,
     ) {
         _status.value = ServiceStatusSnapshot(
             phase = phase,
@@ -676,6 +797,9 @@ class EcoSyncService : Service() {
             lastHeartbeatMs = lastHeartbeatMs,
             lastLatencyMs = lastLatencyMs,
             backoffAttempt = backoffAttempt,
+            autoSyncClipboard = autoSyncClipboard,
+            transferProgress = transferProgress,
+            lastReceivedFileName = lastReceivedFileName,
         )
     }
 

@@ -1,10 +1,16 @@
 package com.ecosync.app.protocol
 
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.util.UUID
 
 object EcoSyncProtocol {
     const val VERSION = 1
+    const val MAX_CLIPBOARD_BYTES = 49_152
+    const val MAX_FILE_CHUNK_BYTES = 49_152
+    const val MAX_FILE_SIZE_BYTES = 524_288_000L
 }
 
 data class PairingQrPayload(
@@ -94,6 +100,93 @@ data class ErrorPayload(
     }
 }
 
+data class ClipSetPayload(
+    val mimeType: String,
+    val text: String,
+    val sha256: String,
+    val originDeviceId: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): ClipSetPayload = ClipSetPayload(
+            mimeType = obj.getString("mimeType"),
+            text = obj.getString("text"),
+            sha256 = obj.getString("sha256"),
+            originDeviceId = obj.getString("originDeviceId"),
+        )
+    }
+}
+
+data class FileOfferPayload(
+    val transferId: String,
+    val fileName: String,
+    val sizeBytes: Long,
+    val mimeType: String,
+    val sha256: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): FileOfferPayload = FileOfferPayload(
+            transferId = obj.getString("transferId"),
+            fileName = obj.getString("fileName"),
+            sizeBytes = obj.getLong("sizeBytes"),
+            mimeType = obj.optString("mimeType", "application/octet-stream"),
+            sha256 = obj.getString("sha256"),
+        )
+    }
+}
+
+data class FileCompletePayload(
+    val transferId: String,
+    val sha256: String,
+    val ok: Boolean,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): FileCompletePayload = FileCompletePayload(
+            transferId = obj.getString("transferId"),
+            sha256 = obj.getString("sha256"),
+            ok = obj.getBoolean("ok"),
+        )
+    }
+}
+
+object BinaryChunkCodec {
+    const val HEADER_SIZE = 24
+
+    fun encode(transferId: UUID, offset: Long, chunk: ByteArray, length: Int = chunk.size): ByteArray {
+        val buf = ByteBuffer.allocate(HEADER_SIZE + length).order(ByteOrder.BIG_ENDIAN)
+        buf.putLong(transferId.mostSignificantBits)
+        buf.putLong(transferId.leastSignificantBits)
+        buf.putLong(offset)
+        buf.put(chunk, 0, length)
+        return buf.array()
+    }
+
+    data class DecodedChunk(val transferId: UUID, val offset: Long, val chunk: ByteArray)
+
+    fun decode(data: ByteArray): DecodedChunk? {
+        if (data.size < HEADER_SIZE) return null
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN)
+        val msb = buf.long
+        val lsb = buf.long
+        val offset = buf.long
+        val payload = ByteArray(data.size - HEADER_SIZE)
+        buf.get(payload)
+        return DecodedChunk(UUID(msb, lsb), offset, payload)
+    }
+
+    fun sanitizeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+        if (base.isEmpty() || base == "." || base == "..") {
+            return "ecosync_file_${System.currentTimeMillis()}"
+        }
+        return base
+    }
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+}
+
 object EnvelopeBuilder {
     fun buildHello(
         deviceId: String,
@@ -119,19 +212,61 @@ object EnvelopeBuilder {
         seq: Int,
         id: String = UUID.randomUUID().toString(),
         ts: Long = System.currentTimeMillis(),
-    ): String {
-        val payload = JSONObject().put("seq", seq)
-        return wrap("ping", payload, id, ts)
-    }
+    ): String = wrap("ping", JSONObject().put("seq", seq), id, ts)
 
     fun buildUnpair(
         reason: String = "user_requested",
         id: String = UUID.randomUUID().toString(),
         ts: Long = System.currentTimeMillis(),
+    ): String = wrap("unpair", JSONObject().put("reason", reason), id, ts)
+
+    fun buildClipSet(
+        clip: ClipSetPayload,
+        id: String = UUID.randomUUID().toString(),
+        ts: Long = System.currentTimeMillis(),
     ): String {
-        val payload = JSONObject().put("reason", reason)
-        return wrap("unpair", payload, id, ts)
+        val payload = JSONObject().apply {
+            put("mimeType", clip.mimeType)
+            put("text", clip.text)
+            put("sha256", clip.sha256)
+            put("originDeviceId", clip.originDeviceId)
+        }
+        return wrap("clip_set", payload, id, ts)
     }
+
+    fun buildFileOffer(
+        offer: FileOfferPayload,
+        id: String = UUID.randomUUID().toString(),
+        ts: Long = System.currentTimeMillis(),
+    ): String {
+        val payload = JSONObject().apply {
+            put("transferId", offer.transferId)
+            put("fileName", offer.fileName)
+            put("sizeBytes", offer.sizeBytes)
+            put("mimeType", offer.mimeType)
+            put("sha256", offer.sha256)
+        }
+        return wrap("file_offer", payload, id, ts)
+    }
+
+    fun buildFileAccept(transferId: String): String =
+        wrap("file_accept", JSONObject().put("transferId", transferId), UUID.randomUUID().toString(), System.currentTimeMillis())
+
+    fun buildFileReject(transferId: String, reason: String): String =
+        wrap(
+            "file_reject",
+            JSONObject().put("transferId", transferId).put("reason", reason),
+            UUID.randomUUID().toString(),
+            System.currentTimeMillis(),
+        )
+
+    fun buildFileComplete(transferId: String, sha256: String, ok: Boolean): String =
+        wrap(
+            "file_complete",
+            JSONObject().put("transferId", transferId).put("sha256", sha256).put("ok", ok),
+            UUID.randomUUID().toString(),
+            System.currentTimeMillis(),
+        )
 
     private fun wrap(type: String, payload: JSONObject, id: String, ts: Long): String {
         return JSONObject().apply {

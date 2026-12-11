@@ -30,11 +30,13 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -56,6 +59,7 @@ import com.ecosync.app.data.KeystoreCredentialStore
 import com.ecosync.app.diagnostics.DiagnosticEvent
 import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.protocol.PairingQrPayload
+import com.ecosync.app.service.ClipboardTileService
 import com.ecosync.app.service.ConnectionPhase
 import com.ecosync.app.service.EcoSyncService
 import com.ecosync.app.service.ServiceStatusSnapshot
@@ -141,6 +145,14 @@ private fun EcoSyncAppScreen(
         hasNotifPerm = granted
     }
 
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            service?.sendFileUri(uri)
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, service) {
         val observer = LifecycleEventObserver { _, event ->
@@ -150,6 +162,13 @@ private fun EcoSyncAppScreen(
                 isBatteryExempt = checkBatteryExemption(activity)
                 if (hasLocalNetPerm && snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
                     service?.onPermissionGranted()
+                }
+                val fromTile = activity.intent?.getBooleanExtra(ClipboardTileService.EXTRA_SEND_CLIPBOARD, false) == true
+                if (fromTile || snapshot.autoSyncClipboard) {
+                    activity.intent?.removeExtra(ClipboardTileService.EXTRA_SEND_CLIPBOARD)
+                    activity.window.decorView.post {
+                        service?.sendCurrentClipboard()
+                    }
                 }
             }
         }
@@ -254,6 +273,9 @@ private fun EcoSyncAppScreen(
                         onGrantPermission = { showLocalNetRationale = true },
                         onOpenAppSettings = { openAppSettings(activity) },
                         onRequestBatteryExemption = { openBatteryOptimizationSettings(activity) },
+                        onSendClipboard = { service?.sendCurrentClipboard() },
+                        onSendFile = { filePickerLauncher.launch(arrayOf("*/*")) },
+                        onToggleAutoSyncClipboard = { enabled -> service?.setAutoSyncClipboard(enabled) },
                         onReconnect = { service?.reconnectNow() },
                         onUnpair = { service?.unpair() },
                     )
@@ -351,10 +373,14 @@ private fun StatusScreen(
     onGrantPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
+    onSendClipboard: () -> Unit,
+    onSendFile: () -> Unit,
+    onToggleAutoSyncClipboard: (Boolean) -> Unit,
     onReconnect: () -> Unit,
     onUnpair: () -> Unit,
 ) {
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+    val isConnected = snapshot.phase == ConnectionPhase.CONNECTED
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("EcoSync Status", style = MaterialTheme.typography.headlineSmall)
@@ -373,7 +399,34 @@ private fun StatusScreen(
                     "Battery Optimization: ${if (isBatteryExempt) "Unrestricted" else "Optimized (may sleep)"}",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                snapshot.lastReceivedFileName?.let { fileName ->
+                    Text("Last Received File: $fileName (Downloads/EcoSync)", style = MaterialTheme.typography.bodySmall)
+                }
             }
+        }
+
+        snapshot.transferProgress?.let { tx ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val pct = if (tx.totalBytes > 0) (tx.bytesTransferred.toFloat() / tx.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                    Text("${if (tx.isOutbound) "Sending" else "Receiving"} ${tx.fileName} (${(pct * 100).toInt()}%)")
+                    LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = isConnected, onClick = onSendClipboard) { Text("Send Clipboard") }
+            Button(enabled = isConnected, onClick = onSendFile) { Text("Send File") }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Auto-Sync Mac Clipboard", style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = snapshot.autoSyncClipboard, onCheckedChange = onToggleAutoSyncClipboard)
         }
 
         if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
@@ -390,7 +443,7 @@ private fun StatusScreen(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onReconnect) { Text("Reconnect") }
+            OutlinedButton(onClick = onReconnect) { Text("Reconnect") }
             OutlinedButton(onClick = onUnpair) { Text("Unpair") }
         }
     }
