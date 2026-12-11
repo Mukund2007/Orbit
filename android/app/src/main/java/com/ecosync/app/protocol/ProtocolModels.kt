@@ -124,6 +124,15 @@ object EnvelopeBuilder {
         return wrap("ping", payload, id, ts)
     }
 
+    fun buildUnpair(
+        reason: String = "user_requested",
+        id: String = UUID.randomUUID().toString(),
+        ts: Long = System.currentTimeMillis(),
+    ): String {
+        val payload = JSONObject().put("reason", reason)
+        return wrap("unpair", payload, id, ts)
+    }
+
     private fun wrap(type: String, payload: JSONObject, id: String, ts: Long): String {
         return JSONObject().apply {
             put("v", EcoSyncProtocol.VERSION)

@@ -1,0 +1,728 @@
+package com.ecosync.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.os.Binder
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.ecosync.app.MainActivity
+import com.ecosync.app.data.KeystoreCredentialStore
+import com.ecosync.app.data.PairedMacCredentials
+import com.ecosync.app.diagnostics.DiagnosticsLog
+import com.ecosync.app.network.BackoffSchedule
+import com.ecosync.app.network.HeartbeatTracker
+import com.ecosync.app.network.NsdDiscovery
+import com.ecosync.app.protocol.EnvelopeBuilder
+import com.ecosync.app.protocol.EnvelopeHeader
+import com.ecosync.app.protocol.ErrorPayload
+import com.ecosync.app.protocol.PairOkPayload
+import com.ecosync.app.protocol.PairingQrPayload
+import com.ecosync.app.security.EcoSyncLogger
+import com.ecosync.app.security.PinnedFingerprintTrustManager
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.net.InetAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.security.SecureRandom
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+
+enum class ConnectionPhase {
+    IDLE,
+    PERMISSION_MISSING,
+    DISCOVERING,
+    CONNECTING,
+    PINNED_TLS_OK,
+    CONNECTED,
+    DISCONNECTED,
+    ERROR,
+}
+
+data class ServiceStatusSnapshot(
+    val phase: ConnectionPhase = ConnectionPhase.IDLE,
+    val detail: String = "Not paired yet",
+    val pairedMacName: String? = null,
+    val lastHeartbeatMs: Long? = null,
+    val lastLatencyMs: Long? = null,
+    val backoffAttempt: Int = 0,
+)
+
+class EcoSyncService : Service() {
+
+    inner class LocalBinder : Binder() {
+        fun getService(): EcoSyncService = this@EcoSyncService
+    }
+
+    private val binder = LocalBinder()
+    private lateinit var store: KeystoreCredentialStore
+    private lateinit var nsdDiscovery: NsdDiscovery
+    private lateinit var connectivityManager: ConnectivityManager
+    private var wifiManager: WifiManager? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    private val scheduler = Executors.newSingleThreadScheduledExecutor()
+    private val heartbeat = HeartbeatTracker(pingIntervalMs = 15_000L, pongTimeoutMs = 10_000L)
+
+    private var activeSocket: WebSocket? = null
+    private var activeClient: OkHttpClient? = null
+    private var pingFuture: ScheduledFuture<*>? = null
+    private var pongTimeoutFuture: ScheduledFuture<*>? = null
+    private var reconnectFuture: ScheduledFuture<*>? = null
+
+    @Volatile
+    private var activeWifiNetwork: Network? = null
+    private var backoffAttempt = 0
+    private var isStopping = false
+    private var pendingQrPair: PairingQrPayload? = null
+
+    private val _status = MutableStateFlow(ServiceStatusSnapshot())
+    val status: StateFlow<ServiceStatusSnapshot> = _status.asStateFlow()
+
+    private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val changed = activeWifiNetwork != network
+            activeWifiNetwork = network
+            if (changed) {
+                DiagnosticsLog.record("Net", "Wi-Fi network available; resetting backoff")
+                backoffAttempt = 0
+                if (store.loadPairedCredentials() != null && !isStopping) {
+                    scheduleReconnect(immediate = true, reason = "network_available")
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            if (activeWifiNetwork == network) {
+                activeWifiNetwork = null
+                DiagnosticsLog.record("Net", "Wi-Fi network lost")
+                closeActiveSocket(code = 1001, reason = "wifi_lost")
+                updateStatus(
+                    phase = ConnectionPhase.DISCONNECTED,
+                    detail = "Wi-Fi disconnected; waiting for network",
+                )
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        store = KeystoreCredentialStore(applicationContext)
+        nsdDiscovery = NsdDiscovery(applicationContext)
+        connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+
+        createNotificationChannel()
+        registerWifiCallback()
+
+        val saved = store.loadPairedCredentials()
+        if (saved != null) {
+            updateStatus(
+                phase = ConnectionPhase.DISCONNECTED,
+                detail = "Saved pairing for ${saved.macDeviceName}",
+                pairedMacName = saved.macDeviceName,
+            )
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startAsConnectedDeviceForeground("Waiting to connect")
+        if (!hasLocalNetworkPermission()) {
+            updateStatus(
+                phase = ConnectionPhase.PERMISSION_MISSING,
+                detail = "Local Network permission is required on Android 17",
+                pairedMacName = store.loadPairedCredentials()?.macDeviceName,
+            )
+            return START_STICKY
+        }
+
+        if (pendingQrPair == null && store.loadPairedCredentials() != null && activeSocket == null) {
+            connectWithDiscovery(isReconnect = true)
+        }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onDestroy() {
+        isStopping = true
+        cancelTimers()
+        nsdDiscovery.stop()
+        try {
+            connectivityManager.unregisterNetworkCallback(wifiCallback)
+        } catch (_: Exception) {
+        }
+        closeActiveSocket(1000, "service_destroyed")
+        releaseWifiLock()
+        scheduler.shutdownNow()
+        super.onDestroy()
+    }
+
+    // MARK: - Public Controls
+
+    fun hasLocalNetworkPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 37) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            LOCAL_NETWORK_PERMISSION,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    fun onPermissionGranted() {
+        if (store.loadPairedCredentials() != null) {
+            backoffAttempt = 0
+            connectWithDiscovery(isReconnect = true)
+        } else {
+            updateStatus(phase = ConnectionPhase.IDLE, detail = "Ready to pair")
+        }
+    }
+
+    fun startQrPairing(qr: PairingQrPayload) {
+        startAsConnectedDeviceForeground("Pairing with ${qr.deviceName}")
+        if (!hasLocalNetworkPermission()) {
+            updateStatus(ConnectionPhase.PERMISSION_MISSING, "Local Network permission required")
+            return
+        }
+        cancelTimers()
+        nsdDiscovery.stop()
+        pendingQrPair = qr
+        backoffAttempt = 0
+        openWebSocket(
+            host = qr.host,
+            port = qr.port,
+            fingerprint = qr.certFingerprint,
+            macName = qr.deviceName,
+            pairToken = qr.pairToken,
+            deviceSecret = null,
+        )
+    }
+
+    fun reconnectNow() {
+        if (!hasLocalNetworkPermission()) {
+            updateStatus(
+                phase = ConnectionPhase.PERMISSION_MISSING,
+                detail = "Local Network permission required",
+                pairedMacName = store.loadPairedCredentials()?.macDeviceName,
+            )
+            return
+        }
+        if (store.loadPairedCredentials() == null) {
+            updateStatus(ConnectionPhase.IDLE, "Not paired yet")
+            return
+        }
+        backoffAttempt = 0
+        cancelTimers()
+        connectWithDiscovery(isReconnect = true)
+    }
+
+    fun unpair() {
+        DiagnosticsLog.record("Pair", "User requested unpair")
+        cancelTimers()
+        nsdDiscovery.stop()
+        pendingQrPair = null
+        val ws = activeSocket
+        if (ws != null) {
+            try {
+                val msg = EnvelopeBuilder.buildUnpair("user_requested")
+                EcoSyncLogger.logEnvelope("SEND", "unpair", "local")
+                ws.send(msg)
+            } catch (_: Exception) {
+            }
+        }
+        closeActiveSocket(1000, "unpaired")
+        store.clearPairedCredentials()
+        releaseWifiLock()
+        updateStatus(
+            phase = ConnectionPhase.IDLE,
+            detail = "Unpaired",
+            pairedMacName = null,
+            lastHeartbeatMs = null,
+            lastLatencyMs = null,
+            backoffAttempt = 0,
+        )
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    // MARK: - Discovery & Connection
+
+    private fun connectWithDiscovery(isReconnect: Boolean) {
+        val creds = store.loadPairedCredentials() ?: return
+        if (!hasLocalNetworkPermission()) {
+            updateStatus(ConnectionPhase.PERMISSION_MISSING, "Local Network permission required", creds.macDeviceName)
+            return
+        }
+
+        updateStatus(
+            phase = ConnectionPhase.DISCOVERING,
+            detail = "Resolving ${creds.macDeviceName} via mDNS…",
+            pairedMacName = creds.macDeviceName,
+        )
+
+        nsdDiscovery.discoverMac(creds.macDeviceId, timeoutMs = 3_500L) { discovered ->
+            if (isStopping) return@discoverMac
+            val targetHost = discovered?.host ?: creds.host
+            val targetPort = discovered?.port ?: creds.port
+            if (discovered != null) {
+                store.updateHostPort(targetHost, targetPort)
+            }
+            openWebSocket(
+                host = targetHost,
+                port = targetPort,
+                fingerprint = creds.certFingerprint,
+                macName = creds.macDeviceName,
+                pairToken = null,
+                deviceSecret = creds.deviceSecret,
+            )
+        }
+    }
+
+    private fun openWebSocket(
+        host: String,
+        port: Int,
+        fingerprint: String,
+        macName: String,
+        pairToken: String?,
+        deviceSecret: String?,
+    ) {
+        closeActiveSocket(1000, "reconnecting")
+        heartbeat.reset()
+
+        val target = "$host:$port"
+        updateStatus(ConnectionPhase.CONNECTING, "Connecting to $target", macName)
+        DiagnosticsLog.record("WS", "Connecting to wss://$target")
+
+        val trustManager = PinnedFingerprintTrustManager(fingerprint) {
+            DiagnosticsLog.record("TLS", "Pinned leaf cert verified")
+            updateStatus(ConnectionPhase.PINNED_TLS_OK, "Pinned TLS verified for $target", macName)
+        }
+        val sslFactory = createBoundSslSocketFactory(trustManager, activeWifiNetwork)
+
+        val clientBuilder = OkHttpClient.Builder()
+            .sslSocketFactory(sslFactory, trustManager)
+            .hostnameVerifier(PinnedFingerprintTrustManager.pinnedHostnameVerifier)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+
+        activeWifiNetwork?.let { wifiNet ->
+            clientBuilder.socketFactory(wifiNet.socketFactory)
+        }
+
+        val client = clientBuilder.build()
+        activeClient = client
+
+        val request = Request.Builder().url("wss://$target").build()
+        val androidId = store.getOrCreateAndroidDeviceId()
+        val androidName = Build.MODEL ?: "Android Device"
+
+        activeSocket = client.newWebSocket(request, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                val hello = EnvelopeBuilder.buildHello(
+                    deviceId = androidId,
+                    deviceName = androidName,
+                    appVersion = "0.1.0",
+                    pairToken = pairToken,
+                    deviceSecret = deviceSecret,
+                )
+                EcoSyncLogger.logEnvelope("SEND", "hello", if (pairToken != null) "initial" else "reconnect")
+                DiagnosticsLog.record("WS", "Connected; sent hello")
+                webSocket.send(hello)
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleInboundMessage(webSocket, text, host, port, fingerprint, androidId)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                DiagnosticsLog.record("WS", "Closing code=$code reason=$reason")
+                webSocket.close(code, reason)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (activeSocket !== webSocket) return
+                DiagnosticsLog.record("WS", "Closed code=$code reason=$reason")
+                handleDisconnect("Closed ($code)")
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (activeSocket !== webSocket) return
+                if ((t is SocketTimeoutException || !hasLocalNetworkPermission()) && !hasLocalNetworkPermission()) {
+                    DiagnosticsLog.record("Perm", "Socket failure with ACCESS_LOCAL_NETWORK missing")
+                    cancelTimers()
+                    releaseWifiLock()
+                    updateStatus(
+                        phase = ConnectionPhase.PERMISSION_MISSING,
+                        detail = "Local Network permission missing or revoked",
+                        pairedMacName = store.loadPairedCredentials()?.macDeviceName,
+                    )
+                    return
+                }
+                val msg = t.message ?: t.javaClass.simpleName
+                DiagnosticsLog.record("WS", "Failure: $msg")
+                handleDisconnect(msg)
+            }
+        })
+    }
+
+    private fun handleInboundMessage(
+        webSocket: WebSocket,
+        text: String,
+        host: String,
+        port: Int,
+        fingerprint: String,
+        androidId: String,
+    ) {
+        try {
+            val header = EnvelopeHeader.parse(text)
+            EcoSyncLogger.logEnvelope("RECV", header.type, header.id)
+
+            when (header.type) {
+                "pair_ok" -> {
+                    val pairOk = PairOkPayload.fromJson(header.payload)
+                    val issuedSecret = pairOk.deviceSecret
+                    if (issuedSecret != null) {
+                        store.savePairedCredentials(
+                            PairedMacCredentials(
+                                macDeviceId = pairOk.deviceId,
+                                macDeviceName = pairOk.deviceName,
+                                host = host,
+                                port = port,
+                                certFingerprint = fingerprint,
+                                androidDeviceId = androidId,
+                                deviceSecret = issuedSecret,
+                            ),
+                        )
+                        pendingQrPair = null
+                        DiagnosticsLog.record("Pair", "Initial pair_ok; stored deviceSecret")
+                    } else {
+                        DiagnosticsLog.record("Pair", "Reconnect pair_ok from ${pairOk.deviceName}")
+                    }
+                    backoffAttempt = 0
+                    acquireWifiLock()
+                    updateNotification("Connected to ${pairOk.deviceName}")
+                    updateStatus(
+                        phase = ConnectionPhase.CONNECTED,
+                        detail = "Connected to ${pairOk.deviceName}",
+                        pairedMacName = pairOk.deviceName,
+                        backoffAttempt = 0,
+                    )
+                    startHeartbeatLoop(webSocket)
+                }
+
+                "pong" -> {
+                    val seq = header.payload.getInt("seq")
+                    val now = System.currentTimeMillis()
+                    val latency = heartbeat.onPongReceived(seq, now)
+                    pongTimeoutFuture?.cancel(false)
+                    pongTimeoutFuture = null
+                    if (latency != null) {
+                        DiagnosticsLog.record("Ping", "Pong seq=$seq latency=${latency}ms")
+                        updateStatus(
+                            phase = ConnectionPhase.CONNECTED,
+                            detail = "Connected (${latency}ms)",
+                            pairedMacName = _status.value.pairedMacName,
+                            lastHeartbeatMs = now,
+                            lastLatencyMs = latency,
+                        )
+                    }
+                }
+
+                "unpair" -> {
+                    DiagnosticsLog.record("Pair", "Mac requested unpair; clearing credentials")
+                    store.clearPairedCredentials()
+                    cancelTimers()
+                    closeActiveSocket(1000, "remote_unpair")
+                    releaseWifiLock()
+                    updateStatus(ConnectionPhase.IDLE, "Unpaired by Mac", pairedMacName = null)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+
+                "error" -> {
+                    val err = ErrorPayload.fromJson(header.payload)
+                    DiagnosticsLog.record("Proto", "Server error ${err.code}: ${err.message}")
+                    if (err.code == "UNAUTHORIZED") {
+                        store.clearPairedCredentials()
+                        cancelTimers()
+                        closeActiveSocket(1002, err.code)
+                        updateStatus(ConnectionPhase.ERROR, "Unauthorized: pairing revoked by Mac", null)
+                    } else if (err.fatal) {
+                        closeActiveSocket(1002, err.code)
+                        handleDisconnect("${err.code}: ${err.message}")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            DiagnosticsLog.record("Proto", "Failed to parse message: ${e.message}")
+        }
+    }
+
+    private fun startHeartbeatLoop(webSocket: WebSocket) {
+        pingFuture?.cancel(false)
+        pongTimeoutFuture?.cancel(false)
+        heartbeat.reset()
+
+        pingFuture = scheduler.scheduleWithFixedDelay(
+            {
+                if (activeSocket !== webSocket || isStopping) return@scheduleWithFixedDelay
+                val seq = heartbeat.startPing(System.currentTimeMillis())
+                val pingMsg = EnvelopeBuilder.buildPing(seq)
+                EcoSyncLogger.logEnvelope("SEND", "ping", "seq-$seq")
+                val sent = webSocket.send(pingMsg)
+                if (!sent) {
+                    DiagnosticsLog.record("Ping", "Send failed for seq=$seq")
+                    return@scheduleWithFixedDelay
+                }
+                pongTimeoutFuture?.cancel(false)
+                pongTimeoutFuture = scheduler.schedule(
+                    {
+                        if (activeSocket === webSocket && heartbeat.isPongTimedOut(System.currentTimeMillis())) {
+                            DiagnosticsLog.record("Ping", "Pong timeout (10s) for seq=$seq; closing & reconnecting")
+                            closeActiveSocket(1001, "pong_timeout")
+                            handleDisconnect("Pong timeout (10s)")
+                        }
+                    },
+                    heartbeat.pongTimeoutMs,
+                    TimeUnit.MILLISECONDS,
+                )
+            },
+            heartbeat.pingIntervalMs,
+            heartbeat.pingIntervalMs,
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
+    private fun handleDisconnect(reason: String) {
+        pingFuture?.cancel(false)
+        pongTimeoutFuture?.cancel(false)
+        activeSocket = null
+        releaseWifiLock()
+
+        val creds = store.loadPairedCredentials()
+        if (creds == null) {
+            pendingQrPair = null
+            updateStatus(ConnectionPhase.ERROR, reason, null)
+            return
+        }
+        scheduleReconnect(immediate = false, reason = reason)
+    }
+
+    private fun scheduleReconnect(immediate: Boolean, reason: String) {
+        if (isStopping) return
+        reconnectFuture?.cancel(false)
+        val delayMs = if (immediate) 0L else {
+            backoffAttempt += 1
+            BackoffSchedule.delayMsForAttempt(backoffAttempt)
+        }
+        val creds = store.loadPairedCredentials() ?: return
+        DiagnosticsLog.record("Backoff", "Reconnect in ${delayMs}ms (attempt=$backoffAttempt, reason=$reason)")
+        updateNotification("Reconnecting to ${creds.macDeviceName}…")
+        updateStatus(
+            phase = ConnectionPhase.DISCONNECTED,
+            detail = "Disconnected ($reason). Retrying in ${delayMs / 1000}s",
+            pairedMacName = creds.macDeviceName,
+            backoffAttempt = backoffAttempt,
+        )
+
+        reconnectFuture = scheduler.schedule(
+            {
+                if (!isStopping && store.loadPairedCredentials() != null) {
+                    connectWithDiscovery(isReconnect = true)
+                }
+            },
+            delayMs,
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
+    // MARK: - Helpers
+
+    private fun createBoundSslSocketFactory(
+        trustManager: PinnedFingerprintTrustManager,
+        network: Network?,
+    ): SSLSocketFactory {
+        val sslContext = SSLContext.getInstance("TLS")
+        sslContext.init(null, arrayOf(trustManager), SecureRandom())
+        val baseFactory = sslContext.socketFactory
+        if (network == null) return baseFactory
+
+        return object : SSLSocketFactory() {
+            override fun getDefaultCipherSuites(): Array<String> = baseFactory.defaultCipherSuites
+            override fun getSupportedCipherSuites(): Array<String> = baseFactory.supportedCipherSuites
+
+            override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket =
+                baseFactory.createSocket(s, host, port, autoClose)
+
+            override fun createSocket(host: String?, port: Int): Socket {
+                val raw = network.socketFactory.createSocket(host, port)
+                return baseFactory.createSocket(raw, host, port, true)
+            }
+
+            override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket {
+                val raw = network.socketFactory.createSocket(host, port, localHost, localPort)
+                return baseFactory.createSocket(raw, host, port, true)
+            }
+
+            override fun createSocket(host: InetAddress?, port: Int): Socket {
+                val raw = network.socketFactory.createSocket(host, port)
+                return baseFactory.createSocket(raw, host?.hostAddress, port, true)
+            }
+
+            override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket {
+                val raw = network.socketFactory.createSocket(address, port, localAddress, localPort)
+                return baseFactory.createSocket(raw, address?.hostAddress, port, true)
+            }
+        }
+    }
+
+    private fun registerWifiCallback() {
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        try {
+            connectivityManager.registerNetworkCallback(req, wifiCallback)
+        } catch (e: Exception) {
+            DiagnosticsLog.record("Net", "registerNetworkCallback failed: ${e.message}")
+        }
+    }
+
+    private fun acquireWifiLock() {
+        try {
+            if (wifiLock == null) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wifiManager?.createWifiLock(mode, "EcoSyncWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        } catch (e: Exception) {
+            DiagnosticsLog.record("Net", "WifiLock acquire failed: ${e.message}")
+        }
+    }
+
+    private fun releaseWifiLock() {
+        try {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun closeActiveSocket(code: Int, reason: String) {
+        activeSocket?.let { ws ->
+            activeSocket = null
+            try {
+                ws.close(code, reason)
+            } catch (_: Exception) {
+            }
+        }
+        activeClient?.dispatcher?.executorService?.shutdown()
+        activeClient = null
+    }
+
+    private fun cancelTimers() {
+        pingFuture?.cancel(false)
+        pingFuture = null
+        pongTimeoutFuture?.cancel(false)
+        pongTimeoutFuture = null
+        reconnectFuture?.cancel(false)
+        reconnectFuture = null
+    }
+
+    private fun updateStatus(
+        phase: ConnectionPhase,
+        detail: String,
+        pairedMacName: String? = _status.value.pairedMacName,
+        lastHeartbeatMs: Long? = _status.value.lastHeartbeatMs,
+        lastLatencyMs: Long? = _status.value.lastLatencyMs,
+        backoffAttempt: Int = _status.value.backoffAttempt,
+    ) {
+        _status.value = ServiceStatusSnapshot(
+            phase = phase,
+            detail = detail,
+            pairedMacName = pairedMacName,
+            lastHeartbeatMs = lastHeartbeatMs,
+            lastLatencyMs = lastLatencyMs,
+            backoffAttempt = backoffAttempt,
+        )
+    }
+
+    private fun startAsConnectedDeviceForeground(text: String) {
+        val notification = buildNotification(text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun updateNotification(text: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification(text))
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val launchIntent = Intent(this, MainActivity::class.java)
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("EcoSync")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setOngoing(true)
+            .setContentIntent(pendingIntent)
+            .build()
+    }
+
+    private fun createNotificationChannel() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "EcoSync Connection",
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        nm.createNotificationChannel(channel)
+    }
+
+    companion object {
+        const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+        private const val CHANNEL_ID = "ecosync_connection"
+        private const val NOTIFICATION_ID = 1001
+    }
+}

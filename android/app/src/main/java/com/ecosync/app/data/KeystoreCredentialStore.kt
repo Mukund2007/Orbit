@@ -61,6 +61,12 @@ class KeystoreCredentialStore(context: Context) {
         saveRawJson(obj)
     }
 
+    fun updateHostPort(host: String, port: Int) {
+        val current = loadPairedCredentials() ?: return
+        if (current.host == host && current.port == port) return
+        savePairedCredentials(current.copy(host = host, port = port))
+    }
+
     fun loadPairedCredentials(): PairedMacCredentials? {
         val obj = loadRawJson() ?: return null
         val secret = obj.optString("deviceSecret")
