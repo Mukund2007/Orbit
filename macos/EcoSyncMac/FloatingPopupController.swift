@@ -1,18 +1,48 @@
 import SwiftUI
 import AppKit
+import Observation
+
+@Observable
+@MainActor
+private final class FloatingCallBannerModel {
+    var call: NotifPostPayload
+    var statusMessage: String?
+    var onAction: (String) -> Void
+
+    init(call: NotifPostPayload, statusMessage: String? = nil, onAction: @escaping (String) -> Void) {
+        self.call = call
+        self.statusMessage = statusMessage
+        self.onAction = onAction
+    }
+}
 
 /// Clean, non-activating floating top-right HUD for incoming/active calls and notification popups.
 @MainActor
 final class FloatingPopupController {
     private var panel: NSPanel?
     private var autoHideTask: Task<Void, Never>?
+    private var callBannerModel: FloatingCallBannerModel?
 
-    func showCall(_ call: NotifPostPayload, onAction: @escaping (String) -> Void) {
+    func showCall(_ call: NotifPostPayload, statusMessage: String? = nil, onAction: @escaping (String) -> Void) {
         autoHideTask?.cancel()
-        let view = FloatingCallBannerView(call: call, onAction: { action in
-            onAction(action)
-        })
-        present(rootView: view, width: 356, height: 112)
+        let height: CGFloat = statusMessage == nil ? 114 : 134
+        if let model = callBannerModel, let existing = panel,
+           existing.contentViewController is NSHostingController<FloatingCallBannerView> {
+            model.call = call
+            model.statusMessage = statusMessage
+            model.onAction = onAction
+            let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+            let origin = NSPoint(
+                x: screenFrame.maxX - 356 - 16,
+                y: screenFrame.maxY - height - 16
+            )
+            existing.setFrame(NSRect(origin: origin, size: NSSize(width: 356, height: height)), display: true)
+            existing.orderFrontRegardless()
+            return
+        }
+        let model = FloatingCallBannerModel(call: call, statusMessage: statusMessage, onAction: onAction)
+        callBannerModel = model
+        present(rootView: FloatingCallBannerView(model: model), width: 356, height: height)
     }
 
     func showNotification(
@@ -21,6 +51,7 @@ final class FloatingPopupController {
         onDismiss: @escaping () -> Void
     ) {
         autoHideTask?.cancel()
+        callBannerModel = nil
         let view = FloatingNotificationBannerView(
             notif: notif,
             onReply: { text in
@@ -43,6 +74,7 @@ final class FloatingPopupController {
     func hide() {
         autoHideTask?.cancel()
         autoHideTask = nil
+        callBannerModel = nil
         panel?.orderOut(nil)
         panel = nil
     }
@@ -95,81 +127,93 @@ enum CallDurationFormatter {
 }
 
 private struct FloatingCallBannerView: View {
-    let call: NotifPostPayload
-    let onAction: (String) -> Void
+    let model: FloatingCallBannerModel
 
+    private var call: NotifPostPayload { model.call }
     private var isActive: Bool { call.callState == "active" }
+    private var isDialing: Bool { call.callState == "dialing" }
     private var isConnecting: Bool { call.callState == "connecting" }
+    private var isEnding: Bool { call.callState == "ending" }
 
     var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(Color.green.opacity(0.18))
-                    .frame(width: 42, height: 42)
-                Image(systemName: isActive ? "phone.fill" : "phone.arrow.down.left.fill")
-                    .foregroundStyle(.green)
-                    .font(.title3)
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill((isEnding ? Color.red : Color.green).opacity(0.18))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: isActive ? "phone.fill" : (isDialing ? "phone.arrow.up.right.fill" : "phone.arrow.down.left.fill"))
+                        .foregroundStyle(isEnding ? .red : .green)
+                        .font(.title3)
+                }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(isActive ? "Active Call · \(call.appName)" : (isConnecting ? "Connecting · \(call.appName)" : "Incoming Call · \(call.appName)"))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Text(call.title.isEmpty ? "Unknown Caller" : call.title)
-                    .font(.headline)
-                    .lineLimit(1)
-
-                if isActive, let connectedAt = call.callConnectedAtMs {
-                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                        Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
-                            .font(.subheadline.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.green)
-                    }
-                } else if !call.text.isEmpty {
-                    Text(call.text)
-                        .font(.caption)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(headerLabel)
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
+                    Text(call.title.isEmpty ? "Unknown Caller" : call.title)
+                        .font(.headline)
                         .lineLimit(1)
-                }
-            }
 
-            Spacer(minLength: 4)
-
-            if isActive || isConnecting {
-                Button {
-                    onAction("decline")
-                } label: {
-                    Label("End", systemImage: "phone.down.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.small)
-                .frame(width: 88)
-            } else {
-                VStack(spacing: 6) {
-                    Button {
-                        onAction("answer")
-                    } label: {
-                        Label("Answer", systemImage: "phone.fill")
-                            .frame(maxWidth: .infinity)
+                    if let connectedAt = call.callConnectedAtMs, (isActive || isEnding) {
+                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                            Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
+                                .font(.subheadline.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(isEnding ? .red : .green)
+                        }
+                    } else if !call.text.isEmpty {
+                        Text(call.text)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .controlSize(.small)
+                }
 
+                Spacer(minLength: 4)
+
+                if isActive || isDialing || isConnecting || isEnding {
                     Button {
-                        onAction("decline")
+                        model.onAction("end")
                     } label: {
-                        Label("Decline", systemImage: "phone.down.fill")
+                        Label(isEnding ? "Ending" : "End", systemImage: "phone.down.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                     .controlSize(.small)
+                    .frame(width: 88)
+                    .disabled(isEnding)
+                } else {
+                    VStack(spacing: 6) {
+                        Button {
+                            model.onAction("answer")
+                        } label: {
+                            Label("Answer", systemImage: "phone.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .controlSize(.small)
+
+                        Button {
+                            model.onAction("decline")
+                        } label: {
+                            Label("Decline", systemImage: "phone.down.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.small)
+                    }
+                    .frame(width: 92)
                 }
-                .frame(width: 92)
+            }
+
+            if let status = model.statusMessage, !status.isEmpty {
+                Text(status)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+                    .lineLimit(1)
             }
         }
         .padding(14)
@@ -178,6 +222,14 @@ private struct FloatingCallBannerView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
         )
+    }
+
+    private var headerLabel: String {
+        if isEnding { return "Ending · \(call.appName)" }
+        if isActive { return "Active Call · \(call.appName)" }
+        if isDialing { return "Dialing · \(call.appName)" }
+        if isConnecting { return "Connecting · \(call.appName)" }
+        return "Incoming Call · \(call.appName)"
     }
 }
 

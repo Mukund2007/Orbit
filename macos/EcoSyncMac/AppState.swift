@@ -39,6 +39,7 @@ final class AppState {
     var mirroredNotifications: [NotifPostPayload] = []
     var notificationHistory: [MirroredHistoryItem] = []
     var activeCall: NotifPostPayload?
+    var callStatusMessage: String?
 
     private var server: EcoSyncServer?
     private var pairingStore: PairingStore?
@@ -120,6 +121,7 @@ final class AppState {
                 self.mirroredNotifications = notifBridge.activeNotifications
                 self.notificationHistory = notifBridge.history
                 self.activeCall = notifBridge.activeCall
+                self.callStatusMessage = notifBridge.callStatusMessage
             }
 
             clip.onLocalClipboardChanged = { [weak srv] payload in
@@ -134,11 +136,11 @@ final class AppState {
                 Task { @MainActor in
                     guard let self, let notifBridge, notifBridge.isEnabled else { return }
                     notifBridge.handleInboundPost(payload)
-                    if payload.isCall {
-                        self.floatingPopup.showCall(payload) { action in
-                            self.sendCallAction(notifId: payload.notifId, action: action)
+                    if payload.isCall, let call = notifBridge.activeCall {
+                        self.floatingPopup.showCall(call, statusMessage: notifBridge.callStatusMessage) { action in
+                            self.sendCallAction(notifId: call.notifId, action: action)
                         }
-                    } else {
+                    } else if !payload.isCall {
                         self.floatingPopup.showNotification(
                             payload,
                             onReply: { replyText in
@@ -162,6 +164,26 @@ final class AppState {
             }
             srv.onNotifReplyResult = { result in
                 EcoSyncLogger.log("Notif", "Reply result ok=\(result.ok) err=\(result.error ?? "none")")
+            }
+            srv.onCallActionResult = { [weak self, weak notifBridge] result in
+                Task { @MainActor in
+                    guard let self, let notifBridge else { return }
+                    notifBridge.handleCallActionResult(result)
+                    if result.ok && (result.action == "decline" || result.action == "end") {
+                        Task { @MainActor [weak self, weak notifBridge] in
+                            try? await Task.sleep(nanoseconds: 2_500_000_000)
+                            guard let self, let notifBridge else { return }
+                            if notifBridge.activeCall?.notifId == result.notifId && notifBridge.activeCall?.callState == "ending" {
+                                self.floatingPopup.hide()
+                                notifBridge.finalizePendingEndIfNeeded(notifId: result.notifId)
+                            }
+                        }
+                    } else if !result.ok, let current = notifBridge.activeCall {
+                        self.floatingPopup.showCall(current, statusMessage: notifBridge.callStatusMessage) { nextAction in
+                            self.sendCallAction(notifId: current.notifId, action: nextAction)
+                        }
+                    }
+                }
             }
 
             srv.onConnectionStateChange = { [weak self] connected, deviceName in
@@ -260,12 +282,9 @@ final class AppState {
     }
 
     func sendCallAction(notifId: String, action: String) {
-        if action == "decline" || action == "end" {
-            floatingPopup.hide()
-        }
         notificationBridge?.sendCallAction(notifId: notifId, action: action)
         if let updated = notificationBridge?.activeCall {
-            floatingPopup.showCall(updated) { nextAction in
+            floatingPopup.showCall(updated, statusMessage: notificationBridge?.callStatusMessage) { nextAction in
                 self.sendCallAction(notifId: updated.notifId, action: nextAction)
             }
         }

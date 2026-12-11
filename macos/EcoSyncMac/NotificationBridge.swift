@@ -93,8 +93,8 @@ final class SystemNotificationCenter: NSObject, NotificationPresenting, UNUserNo
 
     func postNotification(_ notif: NotifPostPayload) {
         configure()
-        // For active ongoing calls, the floating HUD shows live ticking duration; avoid spamming banners every update
-        if notif.isCall && notif.callState == "active" {
+        // For dialing/active/connecting/ending calls, the floating HUD shows state/duration; avoid notification banners
+        if notif.isCall && notif.callState != "ringing" {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notif.notifId])
             return
         }
@@ -179,10 +179,13 @@ final class NotificationBridge {
     var isEnabled: Bool = false
     private(set) var activeNotifications: [NotifPostPayload] = []
     private(set) var activeCall: NotifPostPayload?
+    private(set) var callStatusMessage: String?
     private(set) var history: [MirroredHistoryItem] = []
 
     private var declinedCallIds: Set<String> = []
     private var answeredCallIds: Set<String> = []
+    private var callAnchorMsByNotifId: [String: Int64] = [:]
+    private var preActionCallByNotifId: [String: NotifPostPayload] = [:]
 
     var onSendReply: ((NotifReplyPayload) -> Void)?
     var onSendDismiss: ((NotifDismissPayload) -> Void)?
@@ -203,22 +206,66 @@ final class NotificationBridge {
         EcoSyncLogger.log("Notif", "Mirrored notification pkg=\(payload.packageName) isCall=\(payload.isCall)")
 
         if payload.isCall {
-            activeCall = payload
+            callStatusMessage = nil
+            preActionCallByNotifId.removeValue(forKey: payload.notifId)
+            let nowMs = Int64(nowProvider().timeIntervalSince1970 * 1000)
+            let resolvedConnectedAtMs: Int64?
             let badge: String
-            if payload.callState == "active" {
+
+            switch payload.callState {
+            case "active":
                 answeredCallIds.insert(payload.notifId)
+                let candidateAnchor: Int64
+                if let elapsed = payload.callElapsedMs {
+                    candidateAnchor = nowMs - max(0, elapsed)
+                } else if let connectedAt = payload.callConnectedAtMs {
+                    candidateAnchor = connectedAt
+                } else {
+                    candidateAnchor = callAnchorMsByNotifId[payload.notifId] ?? nowMs
+                }
+                if let existing = callAnchorMsByNotifId[payload.notifId], abs(candidateAnchor - existing) <= 1_500 {
+                    resolvedConnectedAtMs = existing
+                } else {
+                    callAnchorMsByNotifId[payload.notifId] = candidateAnchor
+                    resolvedConnectedAtMs = candidateAnchor
+                }
                 badge = "Active"
-            } else {
+            case "dialing":
+                callAnchorMsByNotifId.removeValue(forKey: payload.notifId)
+                resolvedConnectedAtMs = nil
+                badge = "Dialing"
+            default:
+                callAnchorMsByNotifId.removeValue(forKey: payload.notifId)
+                resolvedConnectedAtMs = nil
                 badge = "Incoming"
             }
-            upsertHistory(
+
+            let normalizedCall = NotifPostPayload(
                 notifId: payload.notifId,
+                packageName: payload.packageName,
                 appName: payload.appName,
-                title: payload.title.isEmpty ? "Unknown Caller" : payload.title,
-                body: payload.text,
+                title: payload.title,
+                text: payload.text,
+                timestampMs: payload.timestampMs,
+                canReply: payload.canReply,
+                replyLabel: payload.replyLabel,
+                isCall: true,
+                callState: payload.callState,
+                callConnectedAtMs: resolvedConnectedAtMs,
+                callElapsedMs: payload.callElapsedMs
+            )
+            activeCall = normalizedCall
+            upsertHistory(
+                notifId: normalizedCall.notifId,
+                appName: normalizedCall.appName,
+                title: normalizedCall.title.isEmpty ? "Unknown Caller" : normalizedCall.title,
+                body: normalizedCall.text,
                 isCall: true,
                 outcomeBadge: badge
             )
+            presenter.postNotification(normalizedCall)
+            onUpdate?()
+            return
         } else {
             activeNotifications.removeAll { $0.notifId == payload.notifId }
             activeNotifications.insert(payload, at: 0)
@@ -243,20 +290,29 @@ final class NotificationBridge {
     func handleInboundDismiss(_ payload: NotifDismissPayload) {
         let notifId = payload.notifId
         if let call = activeCall, call.notifId == notifId {
+            let preAction = preActionCallByNotifId.removeValue(forKey: notifId)
+            let connectedAnchor = callAnchorMsByNotifId.removeValue(forKey: notifId) ?? call.callConnectedAtMs
+            let wasActive = call.callState == "active"
+                || preAction?.callState == "active"
+                || answeredCallIds.contains(notifId)
+            let wasDialing = call.callState == "dialing" || preAction?.callState == "dialing"
+
             let outcome: String
-            if (call.callState == "active" || answeredCallIds.contains(notifId)),
-               let connectedAt = call.callConnectedAtMs {
+            if wasActive, let connectedAt = connectedAnchor {
                 let dur = CallDurationFormatter.format(since: connectedAt, now: nowProvider())
                 outcome = "Answered · \(dur)"
             } else if answeredCallIds.contains(notifId) {
                 outcome = "Answered"
             } else if declinedCallIds.contains(notifId) {
                 outcome = "Declined"
+            } else if wasDialing {
+                outcome = "Canceled"
             } else {
                 outcome = "Missed Call"
             }
             updateHistoryOutcome(notifId: notifId, outcome: outcome)
             activeCall = nil
+            callStatusMessage = nil
             declinedCallIds.remove(notifId)
             answeredCallIds.remove(notifId)
         }
@@ -287,21 +343,40 @@ final class NotificationBridge {
 
     func sendCallAction(notifId: String, action: String) {
         EcoSyncLogger.log("Call", "Sending call action=\(action)")
+        callStatusMessage = nil
         if action == "decline" || action == "end" {
             if let current = activeCall, current.notifId == notifId {
-                if (current.callState == "active" || answeredCallIds.contains(notifId)),
-                   let connectedAt = current.callConnectedAtMs {
-                    let dur = CallDurationFormatter.format(since: connectedAt, now: nowProvider())
-                    updateHistoryOutcome(notifId: notifId, outcome: "Answered · \(dur)")
-                } else {
-                    declinedCallIds.insert(notifId)
-                    updateHistoryOutcome(notifId: notifId, outcome: "Declined")
+                if preActionCallByNotifId[notifId] == nil {
+                    preActionCallByNotifId[notifId] = current
                 }
+                let wasActiveOrDialing = current.callState == "active"
+                    || current.callState == "dialing"
+                    || answeredCallIds.contains(notifId)
+                if !wasActiveOrDialing {
+                    declinedCallIds.insert(notifId)
+                }
+                activeCall = NotifPostPayload(
+                    notifId: current.notifId,
+                    packageName: current.packageName,
+                    appName: current.appName,
+                    title: current.title,
+                    text: wasActiveOrDialing ? "Ending call on phone…" : "Declining on phone…",
+                    timestampMs: current.timestampMs,
+                    canReply: false,
+                    replyLabel: nil,
+                    isCall: true,
+                    callState: "ending",
+                    callConnectedAtMs: current.callConnectedAtMs,
+                    callElapsedMs: current.callElapsedMs
+                )
+                updateHistoryOutcome(notifId: notifId, outcome: wasActiveOrDialing ? "Ending…" : "Declining…")
             }
-            activeCall = nil
             presenter.removeNotification(notifId: notifId)
             onUpdate?()
         } else if action == "answer", let current = activeCall, current.notifId == notifId {
+            if preActionCallByNotifId[notifId] == nil {
+                preActionCallByNotifId[notifId] = current
+            }
             answeredCallIds.insert(notifId)
             activeCall = NotifPostPayload(
                 notifId: current.notifId,
@@ -314,7 +389,8 @@ final class NotificationBridge {
                 replyLabel: nil,
                 isCall: true,
                 callState: "connecting",
-                callConnectedAtMs: nil
+                callConnectedAtMs: nil,
+                callElapsedMs: nil
             )
             updateHistoryOutcome(notifId: notifId, outcome: "Connecting…")
             presenter.removeNotification(notifId: notifId)
@@ -323,8 +399,48 @@ final class NotificationBridge {
         onSendCallAction?(CallActionPayload(notifId: notifId, action: action))
     }
 
+    func handleCallActionResult(_ result: CallActionResultPayload) {
+        EcoSyncLogger.log("Call", "Call action result action=\(result.action) ok=\(result.ok) err=\(result.error ?? "none")")
+        if result.ok {
+            if activeCall?.notifId == result.notifId {
+                callStatusMessage = nil
+            }
+            onUpdate?()
+            return
+        }
+
+        callStatusMessage = result.error ?? "Phone could not complete call action"
+        if result.action == "answer" {
+            answeredCallIds.remove(result.notifId)
+        } else if result.action == "decline" || result.action == "end" {
+            declinedCallIds.remove(result.notifId)
+        }
+        if let previous = preActionCallByNotifId.removeValue(forKey: result.notifId) {
+            activeCall = previous
+            let badge: String = switch previous.callState {
+            case "active": "Active"
+            case "dialing": "Dialing"
+            default: "Incoming"
+            }
+            updateHistoryOutcome(notifId: result.notifId, outcome: badge)
+        }
+        onUpdate?()
+    }
+
+    func finalizePendingEndIfNeeded(notifId: String) {
+        guard let current = activeCall, current.notifId == notifId, current.callState == "ending" else {
+            return
+        }
+        handleInboundDismiss(NotifDismissPayload(notifId: notifId))
+    }
+
     func clearActive() {
         activeCall = nil
+        callStatusMessage = nil
+        preActionCallByNotifId.removeAll()
+        callAnchorMsByNotifId.removeAll()
+        declinedCallIds.removeAll()
+        answeredCallIds.removeAll()
         activeNotifications.removeAll()
         presenter.removeAllMirrored()
         onUpdate?()

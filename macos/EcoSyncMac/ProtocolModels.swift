@@ -28,6 +28,7 @@ enum MessageType: String, Codable {
     case notifReply = "notif_reply"
     case notifReplyResult = "notif_reply_result"
     case callAction = "call_action"
+    case callActionResult = "call_action_result"
 }
 
 struct EnvelopeHeader: Decodable {
@@ -144,6 +145,7 @@ struct NotifPostPayload: Codable, Identifiable, Equatable {
     let isCall: Bool
     let callState: String?
     let callConnectedAtMs: Int64?
+    let callElapsedMs: Int64?
 
     var id: String { notifId }
 
@@ -158,7 +160,8 @@ struct NotifPostPayload: Codable, Identifiable, Equatable {
         replyLabel: String?,
         isCall: Bool,
         callState: String? = nil,
-        callConnectedAtMs: Int64? = nil
+        callConnectedAtMs: Int64? = nil,
+        callElapsedMs: Int64? = nil
     ) {
         self.notifId = notifId
         self.packageName = packageName
@@ -171,6 +174,7 @@ struct NotifPostPayload: Codable, Identifiable, Equatable {
         self.isCall = isCall
         self.callState = callState
         self.callConnectedAtMs = callConnectedAtMs
+        self.callElapsedMs = callElapsedMs
     }
 }
 
@@ -191,7 +195,14 @@ struct NotifReplyResultPayload: Codable, Equatable {
 
 struct CallActionPayload: Codable, Equatable {
     let notifId: String
-    let action: String // "answer" | "decline"
+    let action: String // "answer" | "decline" | "end"
+}
+
+struct CallActionResultPayload: Codable, Equatable {
+    let notifId: String
+    let action: String
+    let ok: Bool
+    let error: String?
 }
 
 enum BinaryChunkCodec {

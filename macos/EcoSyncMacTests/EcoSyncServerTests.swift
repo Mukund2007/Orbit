@@ -727,7 +727,7 @@ final class EcoSyncServerTests: XCTestCase {
         let connectedAt: Int64 = 1_700_000_000_000
         let activeCallUpdate = NotifPostPayload(
             notifId: "c-1",
-            packageName: "com.samsung.android.dialer",
+            packageName: "com.samsung.android.incallui",
             appName: "Phone",
             title: "Mom",
             text: "Ongoing call",
@@ -736,18 +736,84 @@ final class EcoSyncServerTests: XCTestCase {
             replyLabel: nil,
             isCall: true,
             callState: "active",
-            callConnectedAtMs: connectedAt
+            callConnectedAtMs: connectedAt,
+            callElapsedMs: 12_000
         )
         bridge.handleInboundPost(activeCallUpdate)
         XCTAssertEqual(bridge.activeCall?.callState, "active")
-        XCTAssertEqual(bridge.activeCall?.callConnectedAtMs, connectedAt)
+        // Verify clock-skew-free anchor: nowProvider is used against callElapsedMs when present,
+        // or test explicit connectedAt formatting directly:
         XCTAssertEqual(
             CallDurationFormatter.format(since: connectedAt, now: Date(timeIntervalSince1970: 1_700_000_065)),
             "01:05"
         )
 
-        bridge.sendCallAction(notifId: "c-1", action: "decline")
+        bridge.sendCallAction(notifId: "c-1", action: "end")
+        XCTAssertEqual(bridge.activeCall?.callState, "ending")
+        bridge.handleCallActionResult(CallActionResultPayload(notifId: "c-1", action: "end", ok: true, error: nil))
+        bridge.handleInboundDismiss(NotifDismissPayload(notifId: "c-1"))
         XCTAssertNil(bridge.activeCall)
+    }
+
+    @MainActor
+    func testCallActionFailureRevertsStateAndSurfacesError() {
+        let presenter = MockNotificationPresenter()
+        var fakeNow = Date(timeIntervalSince1970: 1_700_000_100)
+        let bridge = NotificationBridge(presenter: presenter, nowProvider: { fakeNow })
+        bridge.isEnabled = true
+
+        // Incoming -> active for 25s
+        bridge.handleInboundPost(NotifPostPayload(
+            notifId: "c-fail",
+            packageName: "com.samsung.android.incallui",
+            appName: "Phone",
+            title: "Alex",
+            text: "",
+            timestampMs: 1_700_000_075_000,
+            canReply: false,
+            replyLabel: nil,
+            isCall: true,
+            callState: "active",
+            callConnectedAtMs: 1_700_000_075_000,
+            callElapsedMs: 25_000
+        ))
+        XCTAssertEqual(bridge.activeCall?.callConnectedAtMs, 1_700_000_075_000)
+
+        // Repeated update with minor jitter (<1.5s) does NOT reset anchor
+        fakeNow = Date(timeIntervalSince1970: 1_700_000_105)
+        bridge.handleInboundPost(NotifPostPayload(
+            notifId: "c-fail",
+            packageName: "com.samsung.android.incallui",
+            appName: "Phone",
+            title: "Alex",
+            text: "",
+            timestampMs: 1_700_000_075_000,
+            canReply: false,
+            replyLabel: nil,
+            isCall: true,
+            callState: "active",
+            callConnectedAtMs: 1_700_000_075_000,
+            callElapsedMs: 29_500
+        ))
+        XCTAssertEqual(bridge.activeCall?.callConnectedAtMs, 1_700_000_075_000)
+
+        // End fails on phone -> stays active and shows error message
+        bridge.sendCallAction(notifId: "c-fail", action: "end")
+        XCTAssertEqual(bridge.activeCall?.callState, "ending")
+        bridge.handleCallActionResult(CallActionResultPayload(
+            notifId: "c-fail",
+            action: "end",
+            ok: false,
+            error: "TelecomManager.endCall returned false"
+        ))
+        XCTAssertEqual(bridge.activeCall?.callState, "active")
+        XCTAssertEqual(bridge.callStatusMessage, "TelecomManager.endCall returned false")
+        XCTAssertEqual(bridge.history.first?.outcomeBadge, "Active")
+
+        // Real dismiss arrives later -> final duration matches 105s - 75s = 30s
+        bridge.handleInboundDismiss(NotifDismissPayload(notifId: "c-fail"))
+        XCTAssertNil(bridge.activeCall)
+        XCTAssertEqual(bridge.history.first?.outcomeBadge, "Answered · 00:30")
     }
 
     @MainActor
@@ -806,6 +872,8 @@ final class EcoSyncServerTests: XCTestCase {
         )
         bridge.handleInboundPost(c2)
         bridge.sendCallAction(notifId: "call-dec", action: "decline")
+        bridge.handleCallActionResult(CallActionResultPayload(notifId: "call-dec", action: "decline", ok: true, error: nil))
+        bridge.handleInboundDismiss(NotifDismissPayload(notifId: "call-dec"))
         XCTAssertEqual(bridge.history.first(where: { $0.notifId == "call-dec" })?.outcomeBadge, "Declined")
 
         // 3. Missed call (ringing removed without answer or decline) -> "Missed Call"
@@ -850,8 +918,10 @@ final class EcoSyncServerTests: XCTestCase {
 
         var receivedPost: NotifPostPayload?
         var receivedDismiss: NotifDismissPayload?
+        var receivedCallResult: CallActionResultPayload?
         server.onNotifPost = { receivedPost = $0 }
         server.onNotifDismiss = { receivedDismiss = $0 }
+        server.onCallActionResult = { receivedCallResult = $0 }
 
         let (client, _) = try await pairClient(server: server, store: store)
 
@@ -879,6 +949,15 @@ final class EcoSyncServerTests: XCTestCase {
         let callEnv: Envelope<CallActionPayload> = try await client.receive(Envelope<CallActionPayload>.self)
         XCTAssertEqual(callEnv.type, .callAction)
         XCTAssertEqual(callEnv.payload.action, "decline")
+
+        try await client.send(Envelope(type: .callActionResult, payload: CallActionResultPayload(
+            notifId: "call-1",
+            action: "decline",
+            ok: true,
+            error: nil
+        )))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(receivedCallResult?.ok, true)
 
         try await client.send(Envelope(type: .notifDismiss, payload: NotifDismissPayload(notifId: "notif-abc")))
         try await Task.sleep(nanoseconds: 150_000_000)

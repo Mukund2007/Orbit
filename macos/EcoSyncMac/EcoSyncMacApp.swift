@@ -142,49 +142,71 @@ private struct MenuBarPopoverView: View {
 
             // Active Incoming / Ongoing Call Card
             if let call = appState.activeCall {
-                HStack(spacing: 10) {
-                    Image(systemName: call.callState == "active" ? "phone.fill" : "phone.arrow.down.left.fill")
-                        .foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(call.title.isEmpty ? "Incoming Call" : call.title)
-                            .font(.subheadline.weight(.semibold))
-                        if call.callState == "active", let connectedAt = call.callConnectedAtMs {
-                            TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                                Text("\(call.appName) · \(CallDurationFormatter.format(since: connectedAt, now: context.date))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.green)
+                let isEnding = call.callState == "ending"
+                let isActive = call.callState == "active"
+                let isDialing = call.callState == "dialing"
+                let isConnecting = call.callState == "connecting"
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        Image(systemName: isActive ? "phone.fill" : (isDialing ? "phone.arrow.up.right.fill" : "phone.arrow.down.left.fill"))
+                            .foregroundStyle(isEnding ? .red : .green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(call.title.isEmpty ? "Incoming Call" : call.title)
+                                .font(.subheadline.weight(.semibold))
+                            if let connectedAt = call.callConnectedAtMs, (isActive || isEnding) {
+                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                    Text("\(call.appName) · \(CallDurationFormatter.format(since: connectedAt, now: context.date))")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(isEnding ? .red : .green)
+                                }
+                            } else {
+                                let subtitle = if isEnding {
+                                    "Ending…"
+                                } else if isConnecting {
+                                    "Connecting…"
+                                } else if isDialing {
+                                    "Dialing · \(call.appName)"
+                                } else {
+                                    call.appName
+                                }
+                                Text(subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
+                        }
+                        Spacer()
+                        if isActive || isDialing || isConnecting || isEnding {
+                            Button(isEnding ? "Ending" : "End") {
+                                appState.sendCallAction(notifId: call.notifId, action: "end")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.red)
+                            .controlSize(.small)
+                            .disabled(isEnding)
                         } else {
-                            Text(call.callState == "connecting" ? "Connecting…" : call.appName)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            Button("Answer") {
+                                appState.sendCallAction(notifId: call.notifId, action: "answer")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                            .controlSize(.small)
+                            Button("Decline") {
+                                appState.sendCallAction(notifId: call.notifId, action: "decline")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.red)
+                            .controlSize(.small)
                         }
                     }
-                    Spacer()
-                    if call.callState == "active" || call.callState == "connecting" {
-                        Button("End") {
-                            appState.sendCallAction(notifId: call.notifId, action: "decline")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.small)
-                    } else {
-                        Button("Answer") {
-                            appState.sendCallAction(notifId: call.notifId, action: "answer")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.green)
-                        .controlSize(.small)
-                        Button("Decline") {
-                            appState.sendCallAction(notifId: call.notifId, action: "decline")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
-                        .controlSize(.small)
+
+                    if let status = appState.callStatusMessage, !status.isEmpty {
+                        Text(status)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
                     }
                 }
                 .padding(10)
-                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .background((isEnding ? Color.red : Color.green).opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             }
 
             // Active File Transfer Progress
