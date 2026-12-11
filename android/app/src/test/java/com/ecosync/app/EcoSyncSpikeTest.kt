@@ -1,6 +1,9 @@
 package com.ecosync.app
 
+import com.ecosync.app.diagnostics.DiagnosticsRingBuffer
 import com.ecosync.app.network.BackoffSchedule
+import com.ecosync.app.network.HeartbeatTracker
+import com.ecosync.app.network.NsdMatcher
 import com.ecosync.app.protocol.EnvelopeBuilder
 import com.ecosync.app.protocol.EnvelopeHeader
 import com.ecosync.app.protocol.PairOkPayload
@@ -179,6 +182,48 @@ class EcoSyncSpikeTest {
                 // Expected
             }
         }
+    }
+
+    @Test
+    fun heartbeatTimeoutAndLatencyCalculation() {
+        val hb = HeartbeatTracker(pingIntervalMs = 15_000L, pongTimeoutMs = 10_000L)
+        val seq1 = hb.startPing(nowMs = 1_000L)
+        assertEquals(1, seq1)
+        assertFalse(hb.isPongTimedOut(nowMs = 10_999L))
+
+        // Wrong seq does not clear timeout
+        assertEquals(null, hb.onPongReceived(seq = 999, nowMs = 1_050L))
+        assertTrue(hb.isPongTimedOut(nowMs = 11_000L))
+
+        // Matching pong returns latency and clears timeout
+        val seq2 = hb.startPing(nowMs = 20_000L)
+        assertEquals(2, seq2)
+        val latency = hb.onPongReceived(seq = 2, nowMs = 20_042L)
+        assertEquals(42L, latency)
+        assertFalse(hb.isPongTimedOut(nowMs = 35_000L))
+    }
+
+    @Test
+    fun nsdMatchesMacByDeviceIdInTxtRecord() {
+        val txt = mapOf(
+            "deviceId" to "mac-uuid-123".toByteArray(Charsets.UTF_8),
+            "v" to "1".toByteArray(Charsets.UTF_8),
+        )
+        assertTrue(NsdMatcher.matchesDeviceId(txt, "mac-uuid-123"))
+        assertFalse(NsdMatcher.matchesDeviceId(txt, "other-mac"))
+        assertFalse(NsdMatcher.matchesDeviceId(emptyMap(), "mac-uuid-123"))
+    }
+
+    @Test
+    fun diagnosticsRingBufferCapsAt200Events() {
+        val buf = DiagnosticsRingBuffer(maxEvents = 200)
+        for (i in 1..250) {
+            buf.add("Test", "event-$i", nowMs = i.toLong())
+        }
+        val snap = buf.snapshot()
+        assertEquals(200, snap.size)
+        assertEquals("event-51", snap.first().message)
+        assertEquals("event-250", snap.last().message)
     }
 }
 
