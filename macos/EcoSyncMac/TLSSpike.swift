@@ -6,17 +6,35 @@ import X509
 import SwiftASN1
 
 enum TLSSpike {
-    static let keyLabel = "com.ecosync.mac.tls.spike.key"
-    static let keyTag = "com.ecosync.mac.tls.spike.tag".data(using: .utf8)!
+    static let keyLabel = "com.ecosync.mac.tls.key"
+    static let keyTag = "com.ecosync.mac.tls.tag".data(using: .utf8)!
     static let certCommonName = "EcoSync Mac TLS"
+
+    private struct EnvelopeSummary: Decodable {
+        let type: String
+        let id: String
+    }
+
+    private static func logEnvelopeSummary(_ label: String, data: Data) {
+        if let summary = try? JSONDecoder().decode(EnvelopeSummary.self, from: data) {
+            print("\(label) type=\(summary.type) id=\(summary.id)")
+        } else {
+            print("\(label) <invalid-envelope>")
+        }
+    }
 
     static func run() async {
         print("=== EcoSync macOS TLS + WebSocket Spike ===")
 
         do {
-            let (identity, fingerprint, loadedExisting) = try loadOrCreateIdentity()
+            let reset = CommandLine.arguments.contains("--reset")
+            let (identity, fingerprint, loadedExisting) = try loadOrCreateIdentity(reset: reset)
             print("[Spike] Mode: \(loadedExisting ? "LOADED_EXISTING" : "CREATED_NEW")")
+            #if DEBUG
             print("[Spike] SHA-256 fingerprint: \(fingerprint)")
+            #else
+            print("[Spike] SHA-256 fingerprint prefix: \(fingerprint.prefix(11))...")
+            #endif
 
             let (listener, port) = try startListener(identity: identity)
             print("[Spike] NWListener ready on 127.0.0.1:\(port) (TLS 1.3 + WebSocket + Bonjour _ecosync._tcp)")
@@ -55,7 +73,19 @@ enum TLSSpike {
 
     // MARK: - Login Keychain & Non-Extractable Key + Self-Signed Certificate
 
-    private static func loadOrCreateIdentity() throws -> (SecIdentity, String, Bool) {
+    private static func loadOrCreateIdentity(reset: Bool = false) throws -> (SecIdentity, String, Bool) {
+        if reset {
+            let delKeyStatus = SecItemDelete([
+                kSecClass as String: kSecClassKey,
+                kSecAttrApplicationTag as String: keyTag,
+            ] as CFDictionary)
+            let delCertStatus = SecItemDelete([
+                kSecClass as String: kSecClassCertificate,
+                kSecAttrLabel as String: certCommonName,
+            ] as CFDictionary)
+            print("[Spike] --reset SecItemDelete(key)=\(delKeyStatus), SecItemDelete(cert)=\(delCertStatus)")
+        }
+
         // 1. Try loading existing certificate + identity from standard login keychain
         let certQuery: [String: Any] = [
             kSecClass as String: kSecClassCertificate,
@@ -75,18 +105,10 @@ enum TLSSpike {
                 let der = SecCertificateCopyData(secCert) as Data
                 return (identity, sha256Hex(der), true)
             }
+            throw SpikeError.osStatus("SecIdentityCreateWithCertificate(existing)", idStatus)
+        } else if certStatus != errSecItemNotFound {
+            throw SpikeError.osStatus("SecItemCopyMatching(cert)", certStatus)
         }
-
-        // Clean up any stale key/cert before creating a fresh pair
-        let delKeyStatus = SecItemDelete([
-            kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: keyTag,
-        ] as CFDictionary)
-        let delCertStatus = SecItemDelete([
-            kSecClass as String: kSecClassCertificate,
-            kSecAttrLabel as String: certCommonName,
-        ] as CFDictionary)
-        print("[Spike] Cleanup SecItemDelete(key)=\(delKeyStatus), SecItemDelete(cert)=\(delCertStatus)")
 
         // 2. Generate non-extractable P-256 private key directly in login keychain
         let privateKeyParams: [String: Any] = [
@@ -123,7 +145,7 @@ enum TLSSpike {
             serialNumber: Certificate.SerialNumber(),
             publicKey: certKey.publicKey,
             notValidBefore: now.addingTimeInterval(-300),
-            notValidAfter: now.addingTimeInterval(5 * 365 * 24 * 3600),
+            notValidAfter: now.addingTimeInterval(10 * 365 * 24 * 3600),
             issuer: subject,
             subject: subject,
             signatureAlgorithm: .ecdsaWithSHA256,
@@ -222,8 +244,8 @@ enum TLSSpike {
                 print("[Server] Receive error: \(error)")
                 return
             }
-            if let data, let text = String(data: data, encoding: .utf8) {
-                print("[Server] Received: \(text)")
+            if let data {
+                logEnvelopeSummary("[Server] Received", data: data)
                 let reply = #"{"v":1,"type":"pair_ok","id":"server-1","ts":0,"payload":{"deviceId":"mac-spike","deviceName":"EcoSync Mac"}}"#
                 let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
                 let ctx = NWConnection.ContentContext(identifier: "ws-text", metadata: [metadata])
@@ -301,17 +323,16 @@ enum TLSSpike {
             })
         }
 
-        let responseText: String = try await withCheckedThrowingContinuation { cont in
+        let responseData: Data = try await withCheckedThrowingContinuation { cont in
             conn.receiveMessage { data, _, _, err in
                 if let err {
                     cont.resume(throwing: err)
                     return
                 }
-                let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                cont.resume(returning: text)
+                cont.resume(returning: data ?? Data())
             }
         }
-        print("[Client] Received: \(responseText)")
+        logEnvelopeSummary("[Client] Received", data: responseData)
         conn.cancel()
     }
 
