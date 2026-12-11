@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -51,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -125,6 +128,8 @@ private fun EcoSyncAppScreen(
     var showLocalNetRationale by remember { mutableStateOf(false) }
     var hasLocalNetPerm by remember { mutableStateOf(checkLocalNetPermission(activity)) }
     var hasNotifPerm by remember { mutableStateOf(checkNotifPermission(activity)) }
+    var hasNotifAccess by remember { mutableStateOf(checkNotificationListenerEnabled(activity)) }
+    var hasAnswerCallPerm by remember { mutableStateOf(checkAnswerCallPermission(activity)) }
     var isBatteryExempt by remember { mutableStateOf(checkBatteryExemption(activity)) }
     var qrError by remember { mutableStateOf<String?>(null) }
 
@@ -145,6 +150,12 @@ private fun EcoSyncAppScreen(
         hasNotifPerm = granted
     }
 
+    val callPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasAnswerCallPerm = granted
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -159,6 +170,8 @@ private fun EcoSyncAppScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasLocalNetPerm = checkLocalNetPermission(activity)
                 hasNotifPerm = checkNotifPermission(activity)
+                hasNotifAccess = checkNotificationListenerEnabled(activity)
+                hasAnswerCallPerm = checkAnswerCallPermission(activity)
                 isBatteryExempt = checkBatteryExemption(activity)
                 if (hasLocalNetPerm && snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
                     service?.onPermissionGranted()
@@ -269,13 +282,24 @@ private fun EcoSyncAppScreen(
                     StatusScreen(
                         snapshot = snapshot,
                         hasLocalNetPerm = hasLocalNetPerm,
+                        hasNotifAccess = hasNotifAccess,
+                        hasAnswerCallPerm = hasAnswerCallPerm,
                         isBatteryExempt = isBatteryExempt,
                         onGrantPermission = { showLocalNetRationale = true },
                         onOpenAppSettings = { openAppSettings(activity) },
+                        onOpenNotifListenerSettings = { openNotificationListenerSettings(activity) },
+                        onRequestAnswerCallPerm = { callPermLauncher.launch(Manifest.permission.ANSWER_PHONE_CALLS) },
                         onRequestBatteryExemption = { openBatteryOptimizationSettings(activity) },
                         onSendClipboard = { service?.sendCurrentClipboard() },
                         onSendFile = { filePickerLauncher.launch(arrayOf("*/*")) },
                         onToggleAutoSyncClipboard = { enabled -> service?.setAutoSyncClipboard(enabled) },
+                        onToggleMirrorNotifications = { enabled ->
+                            if (enabled && !hasNotifAccess) {
+                                openNotificationListenerSettings(activity)
+                            } else {
+                                service?.setMirrorNotifications(enabled)
+                            }
+                        },
                         onReconnect = { service?.reconnectNow() },
                         onUnpair = { service?.unpair() },
                     )
@@ -369,20 +393,29 @@ private fun OnboardingScreen(
 private fun StatusScreen(
     snapshot: ServiceStatusSnapshot,
     hasLocalNetPerm: Boolean,
+    hasNotifAccess: Boolean,
+    hasAnswerCallPerm: Boolean,
     isBatteryExempt: Boolean,
     onGrantPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
+    onOpenNotifListenerSettings: () -> Unit,
+    onRequestAnswerCallPerm: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onSendClipboard: () -> Unit,
     onSendFile: () -> Unit,
     onToggleAutoSyncClipboard: (Boolean) -> Unit,
+    onToggleMirrorNotifications: (Boolean) -> Unit,
     onReconnect: () -> Unit,
     onUnpair: () -> Unit,
 ) {
     val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
     val isConnected = snapshot.phase == ConnectionPhase.CONNECTED
+    val scrollState = rememberScrollState()
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = Modifier.verticalScroll(scrollState),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         Text("EcoSync Status", style = MaterialTheme.typography.headlineSmall)
 
         PhaseCard(snapshot)
@@ -427,6 +460,39 @@ private fun StatusScreen(
         ) {
             Text("Auto-Sync Mac Clipboard", style = MaterialTheme.typography.bodyMedium)
             Switch(checked = snapshot.autoSyncClipboard, onCheckedChange = onToggleAutoSyncClipboard)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Mirror Notifications & Calls", style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = snapshot.mirrorNotifications && hasNotifAccess, onCheckedChange = onToggleMirrorNotifications)
+        }
+
+        if (!hasNotifAccess) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Notification Access Needed", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "For sideloaded APKs on Android 13+: tap Enable below; if Android shows \"Restricted setting\", " +
+                            "open App Settings → ⋮ (top-right) → Allow restricted settings, then return and enable EcoSync. " +
+                            "Note: Android 15+ redacts OTP notifications automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onOpenNotifListenerSettings) { Text("Enable Notification Access") }
+                        OutlinedButton(onClick = onOpenAppSettings) { Text("App Settings") }
+                    }
+                }
+            }
+        }
+
+        if (!hasAnswerCallPerm) {
+            OutlinedButton(onClick = onRequestAnswerCallPerm) {
+                Text("Allow Call Answer Fallback (Optional)")
+            }
         }
 
         if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
@@ -554,6 +620,21 @@ private fun checkNotifPermission(context: Context): Boolean {
 private fun checkBatteryExemption(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
     return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun checkNotificationListenerEnabled(context: Context): Boolean {
+    return NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+}
+
+private fun checkAnswerCallPermission(context: Context): Boolean {
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.ANSWER_PHONE_CALLS,
+    ) == PackageManager.PERMISSION_GRANTED
+}
+
+private fun openNotificationListenerSettings(activity: ComponentActivity) {
+    activity.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
 }
 
 private fun openAppSettings(activity: ComponentActivity) {

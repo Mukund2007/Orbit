@@ -31,12 +31,16 @@ import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdDiscovery
 import com.ecosync.app.network.TransferProgress
+import com.ecosync.app.protocol.CallActionPayload
 import com.ecosync.app.protocol.ClipSetPayload
 import com.ecosync.app.protocol.EnvelopeBuilder
 import com.ecosync.app.protocol.EnvelopeHeader
 import com.ecosync.app.protocol.ErrorPayload
 import com.ecosync.app.protocol.FileCompletePayload
 import com.ecosync.app.protocol.FileOfferPayload
+import com.ecosync.app.protocol.NotifDismissPayload
+import com.ecosync.app.protocol.NotifPostPayload
+import com.ecosync.app.protocol.NotifReplyPayload
 import com.ecosync.app.protocol.PairOkPayload
 import com.ecosync.app.protocol.PairingQrPayload
 import com.ecosync.app.security.EcoSyncLogger
@@ -51,6 +55,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import java.lang.ref.WeakReference
 import java.net.InetAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -81,6 +86,7 @@ data class ServiceStatusSnapshot(
     val lastLatencyMs: Long? = null,
     val backoffAttempt: Int = 0,
     val autoSyncClipboard: Boolean = false,
+    val mirrorNotifications: Boolean = false,
     val transferProgress: TransferProgress? = null,
     val lastReceivedFileName: String? = null,
 )
@@ -148,6 +154,7 @@ class EcoSyncService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NotificationBridgeBus.serviceRef = WeakReference(this)
         store = KeystoreCredentialStore(applicationContext)
         nsdDiscovery = NsdDiscovery(applicationContext)
         clipboardHelper = ClipboardSyncHelper(store.getOrCreateAndroidDeviceId())
@@ -205,6 +212,7 @@ class EcoSyncService : Service() {
         }
         closeActiveSocket(1000, "service_destroyed")
         releaseWifiLock()
+        NotificationBridgeBus.serviceRef = null
         fileTransferManager.cancelAll()
         ioExecutor.shutdownNow()
         scheduler.shutdownNow()
@@ -300,6 +308,28 @@ class EcoSyncService : Service() {
 
     fun setAutoSyncClipboard(enabled: Boolean) {
         updateStatus(autoSyncClipboard = enabled)
+    }
+
+    fun isNotificationMirroringEnabled(): Boolean = _status.value.mirrorNotifications
+
+    fun setMirrorNotifications(enabled: Boolean) {
+        updateStatus(mirrorNotifications = enabled)
+    }
+
+    fun sendMirroredNotification(notif: NotifPostPayload) {
+        val ws = activeSocket ?: return
+        val msg = EnvelopeBuilder.buildNotifPost(notif)
+        EcoSyncLogger.logEnvelope("SEND", "notif_post", notif.packageName)
+        if (ws.send(msg)) {
+            DiagnosticsLog.record("Notif", "Mirrored pkg=${notif.packageName} isCall=${notif.isCall}")
+        }
+    }
+
+    fun sendMirroredDismiss(notifId: String) {
+        val ws = activeSocket ?: return
+        val msg = EnvelopeBuilder.buildNotifDismiss(notifId)
+        EcoSyncLogger.logEnvelope("SEND", "notif_dismiss", "sync")
+        ws.send(msg)
     }
 
     fun sendCurrentClipboard() {
@@ -593,6 +623,28 @@ class EcoSyncService : Service() {
                     val complete = FileCompletePayload.fromJson(header.payload)
                     fileTransferManager.handleComplete(complete)
                 }
+
+                "notif_reply" -> {
+                    val reply = NotifReplyPayload.fromJson(header.payload)
+                    val listener = NotificationBridgeBus.listenerRef?.get()
+                    val (ok, err) = listener?.replyFromMac(reply.notifId, reply.replyText)
+                        ?: (false to "Notification listener not active")
+                    DiagnosticsLog.record("Notif", "Executed quick reply ok=$ok")
+                    webSocket.send(EnvelopeBuilder.buildNotifReplyResult(reply.notifId, ok, err))
+                }
+
+                "notif_dismiss" -> {
+                    val dismiss = NotifDismissPayload.fromJson(header.payload)
+                    NotificationBridgeBus.listenerRef?.get()?.dismissFromMac(dismiss.notifId)
+                    DiagnosticsLog.record("Notif", "Dismissed notification from Mac")
+                }
+
+                "call_action" -> {
+                    val callAction = CallActionPayload.fromJson(header.payload)
+                    val handled = NotificationBridgeBus.listenerRef?.get()
+                        ?.handleCallAction(callAction.notifId, callAction.action) ?: false
+                    DiagnosticsLog.record("Call", "Executed call action=${callAction.action} handled=$handled")
+                }
             }
         } catch (e: Exception) {
             DiagnosticsLog.record("Proto", "Failed to parse message: ${e.message}")
@@ -784,6 +836,7 @@ class EcoSyncService : Service() {
         lastLatencyMs: Long? = _status.value.lastLatencyMs,
         backoffAttempt: Int = _status.value.backoffAttempt,
         autoSyncClipboard: Boolean = _status.value.autoSyncClipboard,
+        mirrorNotifications: Boolean = _status.value.mirrorNotifications,
         transferProgress: TransferProgress? = _status.value.transferProgress,
         lastReceivedFileName: String? = _status.value.lastReceivedFileName,
     ) {
@@ -795,6 +848,7 @@ class EcoSyncService : Service() {
             lastLatencyMs = lastLatencyMs,
             backoffAttempt = backoffAttempt,
             autoSyncClipboard = autoSyncClipboard,
+            mirrorNotifications = mirrorNotifications,
             transferProgress = transferProgress,
             lastReceivedFileName = lastReceivedFileName,
         )

@@ -11,6 +11,8 @@ object EcoSyncProtocol {
     const val MAX_CLIPBOARD_BYTES = 49_152
     const val MAX_FILE_CHUNK_BYTES = 49_152
     const val MAX_FILE_SIZE_BYTES = 524_288_000L
+    const val MAX_NOTIF_TITLE_CHARS = 256
+    const val MAX_NOTIF_TEXT_CHARS = 2_048
 }
 
 data class PairingQrPayload(
@@ -148,6 +150,78 @@ data class FileCompletePayload(
     }
 }
 
+data class NotifPostPayload(
+    val notifId: String,
+    val packageName: String,
+    val appName: String,
+    val title: String,
+    val text: String,
+    val timestampMs: Long,
+    val canReply: Boolean,
+    val replyLabel: String?,
+    val isCall: Boolean,
+)
+
+data class NotifDismissPayload(
+    val notifId: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): NotifDismissPayload =
+            NotifDismissPayload(notifId = obj.getString("notifId"))
+    }
+}
+
+data class NotifReplyPayload(
+    val notifId: String,
+    val replyText: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): NotifReplyPayload = NotifReplyPayload(
+            notifId = obj.getString("notifId"),
+            replyText = obj.getString("replyText"),
+        )
+    }
+}
+
+data class CallActionPayload(
+    val notifId: String,
+    val action: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): CallActionPayload = CallActionPayload(
+            notifId = obj.getString("notifId"),
+            action = obj.getString("action"),
+        )
+    }
+}
+
+object NotificationSanitizer {
+    const val SELF_PACKAGE = "com.ecosync.app"
+    private const val SENSITIVE_HIDDEN_PLACEHOLDER = "Sensitive notification content hidden"
+
+    fun shouldMirror(
+        packageName: String,
+        isOngoing: Boolean,
+        isGroupSummary: Boolean,
+        isCall: Boolean,
+        title: String,
+        text: String,
+    ): Boolean {
+        if (packageName == SELF_PACKAGE) return false
+        if (isGroupSummary) return false
+        if (isOngoing && !isCall) return false
+        if (text.contains(SENSITIVE_HIDDEN_PLACEHOLDER, ignoreCase = true)) return false
+        if (title.isBlank() && text.isBlank() && !isCall) return false
+        return true
+    }
+
+    fun truncate(input: String, maxChars: Int): String =
+        if (input.length <= maxChars) input else input.take(maxChars - 1) + "…"
+
+    fun hashKey(sbnKey: String): String =
+        BinaryChunkCodec.sha256Hex(sbnKey.toByteArray(Charsets.UTF_8))
+}
+
 object BinaryChunkCodec {
     const val HEADER_SIZE = 24
 
@@ -283,6 +357,38 @@ object EnvelopeBuilder {
             UUID.randomUUID().toString(),
             System.currentTimeMillis(),
         )
+
+    fun buildNotifPost(notif: NotifPostPayload): String {
+        val payload = JSONObject().apply {
+            put("notifId", notif.notifId)
+            put("packageName", notif.packageName)
+            put("appName", notif.appName)
+            put("title", notif.title)
+            put("text", notif.text)
+            put("timestampMs", notif.timestampMs)
+            put("canReply", notif.canReply)
+            if (notif.replyLabel != null) put("replyLabel", notif.replyLabel)
+            put("isCall", notif.isCall)
+        }
+        return wrap("notif_post", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
+    }
+
+    fun buildNotifDismiss(notifId: String): String =
+        wrap(
+            "notif_dismiss",
+            JSONObject().put("notifId", notifId),
+            UUID.randomUUID().toString(),
+            System.currentTimeMillis(),
+        )
+
+    fun buildNotifReplyResult(notifId: String, ok: Boolean, error: String? = null): String {
+        val payload = JSONObject().apply {
+            put("notifId", notifId)
+            put("ok", ok)
+            if (error != null) put("error", error)
+        }
+        return wrap("notif_reply_result", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
+    }
 
     private fun wrap(type: String, payload: JSONObject, id: String, ts: Long): String {
         return JSONObject().apply {

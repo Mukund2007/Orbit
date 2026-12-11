@@ -7,11 +7,16 @@ import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdMatcher
 import com.ecosync.app.protocol.BinaryChunkCodec
+import com.ecosync.app.protocol.CallActionPayload
 import com.ecosync.app.protocol.ClipSetPayload
 import com.ecosync.app.protocol.EnvelopeBuilder
 import com.ecosync.app.protocol.EnvelopeHeader
 import com.ecosync.app.protocol.FileCompletePayload
 import com.ecosync.app.protocol.FileOfferPayload
+import com.ecosync.app.protocol.NotifDismissPayload
+import com.ecosync.app.protocol.NotifPostPayload
+import com.ecosync.app.protocol.NotifReplyPayload
+import com.ecosync.app.protocol.NotificationSanitizer
 import com.ecosync.app.protocol.PairOkPayload
 import com.ecosync.app.protocol.PairingQrPayload
 import com.ecosync.app.security.EcoSyncLogger
@@ -350,6 +355,54 @@ class EcoSyncSpikeTest {
         assertEquals("file_complete", cHeader.type)
         val parsedComplete = FileCompletePayload.fromJson(cHeader.payload)
         assertTrue(parsedComplete.ok)
+    }
+
+    @Test
+    fun notificationSanitizerFiltersSelfOngoingGroupSensitiveAndTruncates() {
+        assertFalse(NotificationSanitizer.shouldMirror("com.ecosync.app", false, false, false, "EcoSync", "Connected"))
+        assertFalse(NotificationSanitizer.shouldMirror("com.whatsapp", true, false, false, "Backup", "Running"))
+        assertTrue(NotificationSanitizer.shouldMirror("com.whatsapp", true, false, true, "Alex", "Incoming call"))
+        assertFalse(NotificationSanitizer.shouldMirror("com.whatsapp", false, true, false, "3 messages", ""))
+        assertFalse(NotificationSanitizer.shouldMirror("com.android.mms", false, false, false, "Messages", "Sensitive notification content hidden"))
+        assertTrue(NotificationSanitizer.shouldMirror("com.whatsapp", false, false, false, "Alex", "Hello!"))
+
+        val longText = "x".repeat(2_500)
+        val truncated = NotificationSanitizer.truncate(longText, 2_048)
+        assertEquals(2_048, truncated.length)
+        assertTrue(truncated.endsWith("…"))
+    }
+
+    @Test
+    fun phase3EnvelopeParsingAndBuilding() {
+        val post = NotifPostPayload(
+            notifId = "n-123",
+            packageName = "com.whatsapp",
+            appName = "WhatsApp",
+            title = "Sam",
+            text = "Hey!",
+            timestampMs = 1_700_000_000L,
+            canReply = true,
+            replyLabel = "Reply",
+            isCall = false,
+        )
+        val postHeader = EnvelopeHeader.parse(EnvelopeBuilder.buildNotifPost(post))
+        assertEquals("notif_post", postHeader.type)
+        assertEquals("com.whatsapp", postHeader.payload.getString("packageName"))
+        assertTrue(postHeader.payload.getBoolean("canReply"))
+
+        val replyPayload = NotifReplyPayload.fromJson(
+            org.json.JSONObject().put("notifId", "n-123").put("replyText", "On my way"),
+        )
+        assertEquals("On my way", replyPayload.replyText)
+
+        val callPayload = CallActionPayload.fromJson(
+            org.json.JSONObject().put("notifId", "c-1").put("action", "answer"),
+        )
+        assertEquals("answer", callPayload.action)
+
+        val dismissHeader = EnvelopeHeader.parse(EnvelopeBuilder.buildNotifDismiss("n-123"))
+        assertEquals("notif_dismiss", dismissHeader.type)
+        assertEquals("n-123", NotifDismissPayload.fromJson(dismissHeader.payload).notifId)
     }
 }
 
