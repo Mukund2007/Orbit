@@ -390,17 +390,37 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertFalse(PairingStore.constantTimeEqual("abc", "abcd"))
     }
 
-    func testQRCodeRoundTripWithCoreImageDetector() throws {
-        let expected = PairingQRPayload(
-            v: EcoSyncProtocol.version,
-            deviceId: "mac-test-uuid",
-            deviceName: "Test MacBook",
-            host: "10.0.0.42",
-            port: 8765,
-            certFingerprint: certBundle.fingerprint,
-            pairToken: PairingStore.randomHex(byteCount: 32)
+    func testQRCodeFromRealServerAndSingleUseToken() async throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = EcoSyncProtocol.preferredPort
+        config.idleTimeout = 10.0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
         )
-        let json = try QRCodeGenerator.encodePayload(expected)
+        try server.start()
+        defer { server.stop() }
+
+        XCTAssertGreaterThan(server.boundPort, 0)
+        let expectedHost = QRCodeGenerator.primaryWiFiIPv4() ?? "127.0.0.1"
+        let token = store.openPairingWindow()
+
+        let qrPayload = PairingQRPayload(
+            v: EcoSyncProtocol.version,
+            deviceId: store.macDeviceId,
+            deviceName: store.macDeviceName,
+            host: expectedHost,
+            port: server.boundPort,
+            certFingerprint: certBundle.fingerprint,
+            pairToken: token
+        )
+        let json = try QRCodeGenerator.encodePayload(qrPayload)
         let ciImage = try XCTUnwrap(QRCodeGenerator.generateCIImage(from: json, scale: 10.0))
 
         let detector = try XCTUnwrap(CIDetector(
@@ -412,13 +432,112 @@ final class EcoSyncServerTests: XCTestCase {
         let decodedString = try XCTUnwrap(features.first?.messageString)
         let decoded = try JSONDecoder().decode(PairingQRPayload.self, from: Data(decodedString.utf8))
 
-        XCTAssertEqual(decoded.v, expected.v)
-        XCTAssertEqual(decoded.deviceId, expected.deviceId)
-        XCTAssertEqual(decoded.deviceName, expected.deviceName)
-        XCTAssertEqual(decoded.host, expected.host)
-        XCTAssertEqual(decoded.port, expected.port)
-        XCTAssertEqual(decoded.certFingerprint, expected.certFingerprint)
-        XCTAssertEqual(decoded.pairToken, expected.pairToken)
+        XCTAssertEqual(decoded.port, server.boundPort)
+        XCTAssertGreaterThan(decoded.port, 0)
+        XCTAssertEqual(decoded.host, expectedHost)
+        XCTAssertEqual(decoded.certFingerprint, certBundle.fingerprint)
+
+        // Token works for exactly one pairing
+        let c1 = try await LoopbackClient.connect(port: decoded.port, expectedFingerprint: decoded.certFingerprint)
+        try await c1.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "android-qr-1", deviceName: "Galaxy S23", platform: "android", appVersion: "0.1.0",
+            pairToken: decoded.pairToken, deviceSecret: nil
+        )))
+        let pairOk: Envelope<PairOkPayload> = try await c1.receive(Envelope<PairOkPayload>.self)
+        XCTAssertEqual(pairOk.type, .pairOk)
+        c1.close()
+
+        // Second pairing with same decoded token must be rejected
+        let c2 = try await LoopbackClient.connect(port: decoded.port, expectedFingerprint: decoded.certFingerprint)
+        try await c2.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "android-qr-2", deviceName: "Other", platform: "android", appVersion: "0.1.0",
+            pairToken: decoded.pairToken, deviceSecret: nil
+        )))
+        let err: Envelope<ErrorPayload> = try await c2.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(err.type, .error)
+        XCTAssertEqual(err.payload.code, "INVALID_TOKEN")
+        c2.close()
+    }
+
+    func testPreferredPortBusyFallsBackToAnotherPortInQR() throws {
+        // Hold preferred port 8765 with a raw NWListener (no SO_REUSEPORT conflict if bound)
+        let blockerParams = NWParameters.tcp
+        let blocker = try NWListener(using: blockerParams, on: NWEndpoint.Port(rawValue: EcoSyncProtocol.preferredPort)!)
+        let blockerReady = DispatchSemaphore(value: 0)
+        blocker.stateUpdateHandler = { state in
+            if case .ready = state { blockerReady.signal() }
+            if case .failed = state { blockerReady.signal() }
+        }
+        blocker.start(queue: .global())
+        _ = blockerReady.wait(timeout: .now() + 2.0)
+        defer { blocker.cancel() }
+
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = EcoSyncProtocol.preferredPort
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        XCTAssertGreaterThan(server.boundPort, 0)
+        XCTAssertNotEqual(server.boundPort, EcoSyncProtocol.preferredPort)
+
+        let token = store.openPairingWindow()
+        let qrPayload = PairingQRPayload(
+            v: EcoSyncProtocol.version,
+            deviceId: store.macDeviceId,
+            deviceName: store.macDeviceName,
+            host: QRCodeGenerator.primaryWiFiIPv4() ?? "127.0.0.1",
+            port: server.boundPort,
+            certFingerprint: certBundle.fingerprint,
+            pairToken: token
+        )
+        let json = try QRCodeGenerator.encodePayload(qrPayload)
+        let ciImage = try XCTUnwrap(QRCodeGenerator.generateCIImage(from: json, scale: 10.0))
+        let detector = try XCTUnwrap(CIDetector(
+            ofType: CIDetectorTypeQRCode,
+            context: nil,
+            options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+        ))
+        let decodedString = try XCTUnwrap((detector.features(in: ciImage).first as? CIQRCodeFeature)?.messageString)
+        let decoded = try JSONDecoder().decode(PairingQRPayload.self, from: Data(decodedString.utf8))
+        XCTAssertEqual(decoded.port, server.boundPort)
+    }
+
+    func testClosingPairWindowInvalidatesToken() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let token = store.openPairingWindow()
+        store.closePairingWindow(reason: "user_closed")
+        XCTAssertFalse(store.isPairingWindowOpen)
+
+        let client = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "android-closed", deviceName: "Galaxy", platform: "android", appVersion: "0.1.0",
+            pairToken: token, deviceSecret: nil
+        )))
+        let err: Envelope<ErrorPayload> = try await client.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(err.type, .error)
+        XCTAssertEqual(err.payload.code, "INVALID_TOKEN")
+        client.close()
+    }
+
+    func testReopeningPairWindowProducesDifferentToken() {
+        let store = makeStore()
+        let t1 = store.openPairingWindow()
+        store.closePairingWindow(reason: "user_closed")
+        let t2 = store.openPairingWindow()
+        XCTAssertNotEqual(t1, t2)
     }
 }
 

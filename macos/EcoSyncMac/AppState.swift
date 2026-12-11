@@ -11,6 +11,8 @@ final class AppState {
     var boundPort: UInt16 = 0
     var startupError: String?
 
+    var isListenerReady: Bool { boundPort > 0 }
+
     var qrImage: NSImage?
     var pairingHost: String?
     var pairingSecondsRemaining: Int = 0
@@ -56,6 +58,11 @@ final class AppState {
                     }
                 }
             }
+            srv.onBoundPortChange = { [weak self] port in
+                Task { @MainActor [weak self] in
+                    self?.boundPort = port
+                }
+            }
             try srv.start()
             self.server = srv
             self.boundPort = srv.boundPort
@@ -68,18 +75,25 @@ final class AppState {
 
     func beginPairingSession() {
         guard let store = pairingStore, let server else { return }
+        let actualPort = server.boundPort
+        guard actualPort > 0 else {
+            EcoSyncLogger.log("Pairing", "Cannot open pairing session: listener not ready (port=0)")
+            qrImage = nil
+            boundPort = 0
+            return
+        }
         isPairWindowOpen = true
         let token = store.openPairingWindow()
         let host = QRCodeGenerator.primaryWiFiIPv4() ?? "127.0.0.1"
         pairingHost = host
-        boundPort = server.boundPort
+        boundPort = actualPort
 
         let payload = PairingQRPayload(
             v: EcoSyncProtocol.version,
             deviceId: store.macDeviceId,
             deviceName: store.macDeviceName,
             host: host,
-            port: server.boundPort,
+            port: actualPort,
             certFingerprint: certFingerprint,
             pairToken: token
         )

@@ -27,9 +27,15 @@ final class EcoSyncServer: @unchecked Sendable {
     private var wakeObserver: NSObjectProtocol?
     private var activeConnections: [ObjectIdentifier: ClientSession] = [:]
 
-    private(set) var boundPort: UInt16 = 0
+    private let portLock = NSLock()
+    private var _boundPort: UInt16 = 0
+    private(set) var boundPort: UInt16 {
+        get { portLock.withLock { _boundPort } }
+        set { portLock.withLock { _boundPort = newValue } }
+    }
     private(set) var restartCount: Int = 0
     var onConnectionStateChange: ((Bool, String?) -> Void)?
+    var onBoundPortChange: ((UInt16) -> Void)?
 
     init(
         identity: SecIdentity,
@@ -183,6 +189,7 @@ final class EcoSyncServer: @unchecked Sendable {
                 let port = newListener.port?.rawValue ?? 0
                 self.boundPort = port
                 EcoSyncLogger.log("Server", "NWListener ready on *:\(port) (TLS 1.3 + WebSocket)")
+                self.onBoundPortChange?(port)
                 onResult?(nil)
             case .failed(let err):
                 EcoSyncLogger.log("Server", "NWListener failed: \(err)")
@@ -210,6 +217,7 @@ final class EcoSyncServer: @unchecked Sendable {
         listener?.cancel()
         listener = nil
         boundPort = 0
+        onBoundPortChange?(0)
     }
 
     private func startMonitorsLocked() {

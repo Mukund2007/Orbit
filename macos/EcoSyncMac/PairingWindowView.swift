@@ -15,7 +15,7 @@ struct PairingWindowView: View {
             Text("Pair Android Device")
                 .font(.title2.bold())
 
-            if let qr = appState.qrImage {
+            if let qr = appState.qrImage, appState.isListenerReady {
                 Image(nsImage: qr)
                     .interpolation(.none)
                     .resizable()
@@ -28,10 +28,13 @@ struct PairingWindowView: View {
                     .foregroundStyle(appState.pairingSecondsRemaining <= 30 ? .red : .secondary)
 
                 if let host = appState.pairingHost {
-                    Text("\(host):\(appState.boundPort)")
+                    Text("\(host):\(String(appState.boundPort))")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
+            } else if !appState.isListenerReady {
+                Text("Waiting for listener to bind a port…")
+                    .foregroundStyle(.secondary)
             } else {
                 Text("Pairing session inactive or expired.")
                     .foregroundStyle(.secondary)

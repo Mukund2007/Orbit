@@ -104,7 +104,7 @@ private struct MenuBarContentView: View {
                 Text("Device: None paired")
             }
             if appState.boundPort > 0 {
-                Text("Port: \(appState.boundPort)")
+                Text("Port: \(String(appState.boundPort))")
             }
         }
 
@@ -113,6 +113,7 @@ private struct MenuBarContentView: View {
         Button("Pair Device…") {
             openPairWindow()
         }
+        .disabled(!appState.isListenerReady)
 
         Button("Unpair") {
             appState.unpair()
