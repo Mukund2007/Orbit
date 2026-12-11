@@ -51,4 +51,5 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)
+    testImplementation("org.json:json:20240303")
 }
