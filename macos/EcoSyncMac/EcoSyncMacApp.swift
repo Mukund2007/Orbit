@@ -3,47 +3,49 @@ import Network
 
 @main
 struct EcoSyncMacApp: App {
-    @State private var appState = AppState()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
-
-    init() {
-        if CommandLine.arguments.contains("--lan-test") {
-            Task {
-                await Self.runLanTest()
-            }
-        }
-    }
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarContentView(appState: appState, openPairWindow: {
+            MenuBarContentView(appState: appDelegate.appState, openPairWindow: {
                 NSApplication.shared.activate(ignoringOtherApps: true)
                 openWindow(id: "pair")
             }, openEventsWindow: {
                 NSApplication.shared.activate(ignoringOtherApps: true)
                 openWindow(id: "events")
             })
-            .task {
-                if !CommandLine.arguments.contains("--lan-test") {
-                    appState.startServerIfNeeded()
-                }
-            }
         } label: {
             Label(
                 "EcoSync",
-                systemImage: appState.isConnected ? "iphone.and.arrow.forward" : "iphone.slash"
+                systemImage: appDelegate.appState.isConnected ? "iphone.and.arrow.forward" : "iphone.slash"
             )
         }
 
         Window("Pair Android Device", id: "pair") {
-            PairingWindowView(appState: appState)
+            PairingWindowView(appState: appDelegate.appState)
         }
         .windowResizability(.contentSize)
 
         Window("EcoSync Events (Last 50)", id: "events") {
-            EventsWindowView(appState: appState)
+            EventsWindowView(appState: appDelegate.appState)
         }
         .defaultSize(width: 560, height: 360)
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let appState = AppState()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--lan-test") {
+            Task {
+                await Self.runLanTest()
+            }
+        } else {
+            appState.startServerIfNeeded()
+        }
     }
 
     private static func runLanTest() async {
