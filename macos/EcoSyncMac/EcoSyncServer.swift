@@ -24,6 +24,8 @@ final class EcoSyncServer: @unchecked Sendable {
     private var listener: NWListener?
     private var pathMonitor: NWPathMonitor?
     private var hasSeenInitialPath = false
+    private var lastPathStatus: NWPath.Status = .unsatisfied
+    private var lastPrimaryIPv4: String?
     private var wakeObserver: NSObjectProtocol?
     private var activeConnections: [ObjectIdentifier: ClientSession] = [:]
 
@@ -227,17 +229,35 @@ final class EcoSyncServer: @unchecked Sendable {
     }
 
     private func startMonitorsLocked() {
-        let monitor = NWPathMonitor()
+        let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
         hasSeenInitialPath = false
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
+            let currentIP = QRCodeGenerator.primaryWiFiIPv4()
             if !self.hasSeenInitialPath {
                 self.hasSeenInitialPath = true
-                EcoSyncLogger.log("Monitor", "Initial network path status=\(path.status)")
+                self.lastPathStatus = path.status
+                self.lastPrimaryIPv4 = currentIP
+                EcoSyncLogger.log("Monitor", "Initial Wi-Fi path status=\(path.status) ip=\(currentIP ?? "none")")
                 return
             }
-            EcoSyncLogger.log("Monitor", "Network path changed status=\(path.status); restarting listener")
-            self.restartListener()
+
+            let prevStatus = self.lastPathStatus
+            let prevIP = self.lastPrimaryIPv4
+            self.lastPathStatus = path.status
+            self.lastPrimaryIPv4 = currentIP
+
+            guard path.status == .satisfied else {
+                EcoSyncLogger.log("Monitor", "Wi-Fi path status=\(path.status); waiting for satisfied")
+                return
+            }
+
+            let recoveredFromDrop = (prevStatus != .satisfied)
+            let ipChanged = (currentIP != prevIP)
+            if recoveredFromDrop || ipChanged {
+                EcoSyncLogger.log("Monitor", "Wi-Fi path changed (recovered=\(recoveredFromDrop), ipChanged=\(ipChanged)); restarting listener")
+                self.restartListener()
+            }
         }
         monitor.start(queue: queue)
         self.pathMonitor = monitor
