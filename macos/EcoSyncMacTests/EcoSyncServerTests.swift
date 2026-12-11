@@ -750,6 +750,99 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertNil(bridge.activeCall)
     }
 
+    @MainActor
+    func testNotificationAndCallHistoryTracksAnsweredDeclinedAndMissedCalls() {
+        let presenter = MockNotificationPresenter()
+        var fakeNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let bridge = NotificationBridge(presenter: presenter, nowProvider: { fakeNow })
+        bridge.isEnabled = true
+
+        // 1. Answered call -> active for 65s -> ended -> "Answered · 01:05"
+        let c1 = NotifPostPayload(
+            notifId: "call-ans",
+            packageName: "com.samsung.android.incallui",
+            appName: "Phone",
+            title: "Alex",
+            text: "Incoming call",
+            timestampMs: 1_700_000_000_000,
+            canReply: false,
+            replyLabel: nil,
+            isCall: true,
+            callState: "ringing",
+            callConnectedAtMs: nil
+        )
+        bridge.handleInboundPost(c1)
+        bridge.sendCallAction(notifId: "call-ans", action: "answer")
+        bridge.handleInboundPost(NotifPostPayload(
+            notifId: "call-ans",
+            packageName: "com.samsung.android.incallui",
+            appName: "Phone",
+            title: "Alex",
+            text: "Ongoing call",
+            timestampMs: 1_700_000_000_000,
+            canReply: false,
+            replyLabel: nil,
+            isCall: true,
+            callState: "active",
+            callConnectedAtMs: 1_700_000_000_000
+        ))
+        fakeNow = Date(timeIntervalSince1970: 1_700_000_065)
+        bridge.handleInboundDismiss(NotifDismissPayload(notifId: "call-ans"))
+        XCTAssertEqual(bridge.history.first(where: { $0.notifId == "call-ans" })?.outcomeBadge, "Answered · 01:05")
+
+        // 2. Declined call -> "Declined"
+        let c2 = NotifPostPayload(
+            notifId: "call-dec",
+            packageName: "com.samsung.android.incallui",
+            appName: "Phone",
+            title: "Sam",
+            text: "Incoming call",
+            timestampMs: 1_700_000_100_000,
+            canReply: false,
+            replyLabel: nil,
+            isCall: true,
+            callState: "ringing",
+            callConnectedAtMs: nil
+        )
+        bridge.handleInboundPost(c2)
+        bridge.sendCallAction(notifId: "call-dec", action: "decline")
+        XCTAssertEqual(bridge.history.first(where: { $0.notifId == "call-dec" })?.outcomeBadge, "Declined")
+
+        // 3. Missed call (ringing removed without answer or decline) -> "Missed Call"
+        let c3 = NotifPostPayload(
+            notifId: "call-miss",
+            packageName: "com.samsung.android.incallui",
+            appName: "Phone",
+            title: "Mom",
+            text: "Incoming call",
+            timestampMs: 1_700_000_200_000,
+            canReply: false,
+            replyLabel: nil,
+            isCall: true,
+            callState: "ringing",
+            callConnectedAtMs: nil
+        )
+        bridge.handleInboundPost(c3)
+        bridge.handleInboundDismiss(NotifDismissPayload(notifId: "call-miss"))
+        XCTAssertEqual(bridge.history.first(where: { $0.notifId == "call-miss" })?.outcomeBadge, "Missed Call")
+
+        // 4. Message replied -> "Replied"
+        let msg = NotifPostPayload(
+            notifId: "msg-1",
+            packageName: "com.whatsapp",
+            appName: "WhatsApp",
+            title: "Priya",
+            text: "On my way",
+            timestampMs: 1_700_000_300_000,
+            canReply: true,
+            replyLabel: "Reply",
+            isCall: false
+        )
+        bridge.handleInboundPost(msg)
+        bridge.sendReply(notifId: "msg-1", replyText: "See you soon")
+        XCTAssertEqual(bridge.history.first(where: { $0.notifId == "msg-1" })?.outcomeBadge, "Replied")
+    }
+
     func testServerRoutesNotifPostReplyDismissAndCallActionOverLoopback() async throws {
         let store = makeStore()
         let server = try makeServer(store: store)

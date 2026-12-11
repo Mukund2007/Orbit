@@ -14,6 +14,10 @@ struct EcoSyncMacApp: App {
                     NSApplication.shared.activate(ignoringOtherApps: true)
                     openWindow(id: "pair")
                 },
+                openHistoryWindow: {
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                    openWindow(id: "history")
+                },
                 openEventsWindow: {
                     NSApplication.shared.activate(ignoringOtherApps: true)
                     openWindow(id: "events")
@@ -31,6 +35,11 @@ struct EcoSyncMacApp: App {
             PairingWindowView(appState: appDelegate.appState)
         }
         .windowResizability(.contentSize)
+
+        Window("Notification & Call History", id: "history") {
+            HistoryWindowView(appState: appDelegate.appState)
+        }
+        .defaultSize(width: 440, height: 480)
 
         Window("EcoSync Events (Last 50)", id: "events") {
             EventsWindowView(appState: appDelegate.appState)
@@ -96,7 +105,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 private struct MenuBarPopoverView: View {
     @Bindable var appState: AppState
     let openPairWindow: () -> Void
+    let openHistoryWindow: () -> Void
     let openEventsWindow: () -> Void
+    @State private var showHistoryTab = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -213,31 +224,57 @@ private struct MenuBarPopoverView: View {
                     .controlSize(.small)
             }
 
-            // Recent Mirrored Notifications
-            if !appState.mirroredNotifications.isEmpty {
+            // Notifications & History Section
+            if !appState.mirroredNotifications.isEmpty || !appState.notificationHistory.isEmpty {
                 Divider()
-                Text("Recent Notifications")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Picker("", selection: $showHistoryTab) {
+                        Text("Active (\(appState.mirroredNotifications.count))").tag(false)
+                        Text("History (\(appState.notificationHistory.count))").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    if showHistoryTab && !appState.notificationHistory.isEmpty {
+                        Button("Popout") {
+                            openHistoryWindow()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                    }
+                }
+
                 ScrollView {
                     VStack(spacing: 6) {
-                        ForEach(appState.mirroredNotifications.prefix(5)) { notif in
-                            NotificationRowView(
-                                notif: notif,
-                                onReply: { text in appState.sendQuickReply(notifId: notif.notifId, text: text) },
-                                onDismiss: { appState.dismissNotification(notifId: notif.notifId) }
-                            )
+                        if showHistoryTab {
+                            ForEach(appState.notificationHistory.prefix(15)) { item in
+                                HistoryRowView(item: item)
+                            }
+                        } else {
+                            ForEach(appState.mirroredNotifications.prefix(5)) { notif in
+                                NotificationRowView(
+                                    notif: notif,
+                                    onReply: { text in appState.sendQuickReply(notifId: notif.notifId, text: text) },
+                                    onDismiss: { appState.dismissNotification(notifId: notif.notifId) }
+                                )
+                            }
                         }
                     }
                 }
-                .frame(maxHeight: 160)
+                .frame(maxHeight: 190)
             }
 
             Divider()
 
             // Footer
             HStack {
-                Button("Events (\(appState.recentEvents.count))") {
+                Button("History (\(appState.notificationHistory.count))") {
+                    openHistoryWindow()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+
+                Button("Events") {
                     openEventsWindow()
                 }
                 .buttonStyle(.borderless)
@@ -322,6 +359,97 @@ private struct NotificationRowView: View {
         }
         .padding(8)
         .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct HistoryRowView: View {
+    let item: MirroredHistoryItem
+
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f
+    }()
+
+    private var badgeColor: Color {
+        guard let badge = item.outcomeBadge else { return .secondary }
+        if badge.contains("Missed") { return .red }
+        if badge.contains("Declined") { return .orange }
+        if badge.contains("Answered") || badge == "Active" { return .green }
+        if badge == "Replied" { return .blue }
+        return .secondary
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: item.isCall ? "phone.fill" : "bell.fill")
+                    .font(.caption2)
+                    .foregroundStyle(badgeColor)
+                Text(item.appName)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let badge = item.outcomeBadge {
+                    Text(badge)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(badgeColor.opacity(0.16), in: Capsule())
+                        .foregroundStyle(badgeColor)
+                }
+                Text(Self.timeFmt.string(from: item.timestamp))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            if !item.title.isEmpty {
+                Text(item.title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            if !item.body.isEmpty {
+                Text(item.body)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(8)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct HistoryWindowView: View {
+    @Bindable var appState: AppState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Notification & Call History")
+                    .font(.headline)
+                Spacer()
+                Button("Clear") {
+                    appState.clearHistory()
+                }
+                .disabled(appState.notificationHistory.isEmpty)
+            }
+            .padding()
+
+            Divider()
+
+            if appState.notificationHistory.isEmpty {
+                Spacer()
+                Text("No mirrored notifications or calls yet.")
+                    .foregroundStyle(.secondary)
+                Spacer()
+            } else {
+                List(appState.notificationHistory) { item in
+                    HistoryRowView(item: item)
+                        .listRowSeparator(.hidden)
+                }
+            }
+        }
+        .frame(minWidth: 400, minHeight: 400)
     }
 }
 

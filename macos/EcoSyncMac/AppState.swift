@@ -37,6 +37,7 @@ final class AppState {
     var transferProgress: FileTransferProgress?
     var lastReceivedFileName: String?
     var mirroredNotifications: [NotifPostPayload] = []
+    var notificationHistory: [MirroredHistoryItem] = []
     var activeCall: NotifPostPayload?
 
     private var server: EcoSyncServer?
@@ -117,6 +118,7 @@ final class AppState {
             notifBridge.onUpdate = { [weak self, weak notifBridge] in
                 guard let self, let notifBridge else { return }
                 self.mirroredNotifications = notifBridge.activeNotifications
+                self.notificationHistory = notifBridge.history
                 self.activeCall = notifBridge.activeCall
             }
 
@@ -251,6 +253,10 @@ final class AppState {
 
     func dismissNotification(notifId: String) {
         notificationBridge?.dismissFromMac(notifId: notifId)
+    }
+
+    func clearHistory() {
+        notificationBridge?.clearHistory()
     }
 
     func sendCallAction(notifId: String, action: String) {

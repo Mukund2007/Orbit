@@ -1,6 +1,17 @@
 import Foundation
 import UserNotifications
 
+struct MirroredHistoryItem: Identifiable, Equatable {
+    let id: UUID
+    let notifId: String
+    let appName: String
+    let title: String
+    let body: String
+    let timestamp: Date
+    let isCall: Bool
+    var outcomeBadge: String?
+}
+
 @MainActor
 protocol NotificationPresenting: AnyObject {
     func requestAuthorizationIfNeeded()
@@ -164,17 +175,23 @@ final class SystemNotificationCenter: NSObject, NotificationPresenting, UNUserNo
 @MainActor
 final class NotificationBridge {
     private let presenter: NotificationPresenting
+    private let nowProvider: () -> Date
     var isEnabled: Bool = false
     private(set) var activeNotifications: [NotifPostPayload] = []
     private(set) var activeCall: NotifPostPayload?
+    private(set) var history: [MirroredHistoryItem] = []
+
+    private var declinedCallIds: Set<String> = []
+    private var answeredCallIds: Set<String> = []
 
     var onSendReply: ((NotifReplyPayload) -> Void)?
     var onSendDismiss: ((NotifDismissPayload) -> Void)?
     var onSendCallAction: ((CallActionPayload) -> Void)?
     var onUpdate: (() -> Void)?
 
-    init(presenter: NotificationPresenting) {
+    init(presenter: NotificationPresenting, nowProvider: @escaping () -> Date = Date.init) {
         self.presenter = presenter
+        self.nowProvider = nowProvider
     }
 
     func requestPermission() {
@@ -187,23 +204,64 @@ final class NotificationBridge {
 
         if payload.isCall {
             activeCall = payload
+            let badge: String
+            if payload.callState == "active" {
+                answeredCallIds.insert(payload.notifId)
+                badge = "Active"
+            } else {
+                badge = "Incoming"
+            }
+            upsertHistory(
+                notifId: payload.notifId,
+                appName: payload.appName,
+                title: payload.title.isEmpty ? "Unknown Caller" : payload.title,
+                body: payload.text,
+                isCall: true,
+                outcomeBadge: badge
+            )
         } else {
             activeNotifications.removeAll { $0.notifId == payload.notifId }
             activeNotifications.insert(payload, at: 0)
             if activeNotifications.count > 20 {
                 activeNotifications.removeLast(activeNotifications.count - 20)
             }
+            let lower = (payload.title + " " + payload.text).lowercased()
+            let badge: String? = lower.contains("missed call") ? "Missed Call" : nil
+            upsertHistory(
+                notifId: payload.notifId,
+                appName: payload.appName,
+                title: payload.title,
+                body: payload.text,
+                isCall: lower.contains("missed call"),
+                outcomeBadge: badge
+            )
         }
         presenter.postNotification(payload)
         onUpdate?()
     }
 
     func handleInboundDismiss(_ payload: NotifDismissPayload) {
-        if activeCall?.notifId == payload.notifId {
+        let notifId = payload.notifId
+        if let call = activeCall, call.notifId == notifId {
+            let outcome: String
+            if (call.callState == "active" || answeredCallIds.contains(notifId)),
+               let connectedAt = call.callConnectedAtMs {
+                let dur = CallDurationFormatter.format(since: connectedAt, now: nowProvider())
+                outcome = "Answered · \(dur)"
+            } else if answeredCallIds.contains(notifId) {
+                outcome = "Answered"
+            } else if declinedCallIds.contains(notifId) {
+                outcome = "Declined"
+            } else {
+                outcome = "Missed Call"
+            }
+            updateHistoryOutcome(notifId: notifId, outcome: outcome)
             activeCall = nil
+            declinedCallIds.remove(notifId)
+            answeredCallIds.remove(notifId)
         }
-        activeNotifications.removeAll { $0.notifId == payload.notifId }
-        presenter.removeNotification(notifId: payload.notifId)
+        activeNotifications.removeAll { $0.notifId == notifId }
+        presenter.removeNotification(notifId: notifId)
         onUpdate?()
     }
 
@@ -211,7 +269,9 @@ final class NotificationBridge {
         let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         EcoSyncLogger.log("Notif", "Sending quick reply notifId=\(notifId.prefix(8))...")
+        updateHistoryOutcome(notifId: notifId, outcome: "Replied")
         onSendReply?(NotifReplyPayload(notifId: notifId, replyText: trimmed))
+        onUpdate?()
     }
 
     func dismissFromMac(notifId: String) {
@@ -219,6 +279,7 @@ final class NotificationBridge {
             activeCall = nil
         }
         activeNotifications.removeAll { $0.notifId == notifId }
+        updateHistoryOutcome(notifId: notifId, outcome: "Dismissed")
         presenter.removeNotification(notifId: notifId)
         onSendDismiss?(NotifDismissPayload(notifId: notifId))
         onUpdate?()
@@ -227,11 +288,21 @@ final class NotificationBridge {
     func sendCallAction(notifId: String, action: String) {
         EcoSyncLogger.log("Call", "Sending call action=\(action)")
         if action == "decline" || action == "end" {
+            if let current = activeCall, current.notifId == notifId {
+                if (current.callState == "active" || answeredCallIds.contains(notifId)),
+                   let connectedAt = current.callConnectedAtMs {
+                    let dur = CallDurationFormatter.format(since: connectedAt, now: nowProvider())
+                    updateHistoryOutcome(notifId: notifId, outcome: "Answered · \(dur)")
+                } else {
+                    declinedCallIds.insert(notifId)
+                    updateHistoryOutcome(notifId: notifId, outcome: "Declined")
+                }
+            }
             activeCall = nil
             presenter.removeNotification(notifId: notifId)
             onUpdate?()
         } else if action == "answer", let current = activeCall, current.notifId == notifId {
-            // Keep call visible in "connecting" state until Android sends callState="active" with callConnectedAtMs
+            answeredCallIds.insert(notifId)
             activeCall = NotifPostPayload(
                 notifId: current.notifId,
                 packageName: current.packageName,
@@ -245,16 +316,73 @@ final class NotificationBridge {
                 callState: "connecting",
                 callConnectedAtMs: nil
             )
+            updateHistoryOutcome(notifId: notifId, outcome: "Connecting…")
             presenter.removeNotification(notifId: notifId)
             onUpdate?()
         }
         onSendCallAction?(CallActionPayload(notifId: notifId, action: action))
     }
 
-    func clearAll() {
+    func clearActive() {
         activeCall = nil
         activeNotifications.removeAll()
         presenter.removeAllMirrored()
         onUpdate?()
+    }
+
+    func clearHistory() {
+        history.removeAll()
+        onUpdate?()
+    }
+
+    func clearAll() {
+        clearActive()
+        clearHistory()
+    }
+
+    // MARK: - History Helpers
+
+    private func upsertHistory(
+        notifId: String,
+        appName: String,
+        title: String,
+        body: String,
+        isCall: Bool,
+        outcomeBadge: String?
+    ) {
+        if let idx = history.firstIndex(where: { $0.notifId == notifId }) {
+            let existing = history[idx]
+            history[idx] = MirroredHistoryItem(
+                id: existing.id,
+                notifId: notifId,
+                appName: appName,
+                title: title,
+                body: body,
+                timestamp: existing.timestamp,
+                isCall: isCall,
+                outcomeBadge: outcomeBadge ?? existing.outcomeBadge
+            )
+        } else {
+            let item = MirroredHistoryItem(
+                id: UUID(),
+                notifId: notifId,
+                appName: appName,
+                title: title,
+                body: body,
+                timestamp: nowProvider(),
+                isCall: isCall,
+                outcomeBadge: outcomeBadge
+            )
+            history.insert(item, at: 0)
+            if history.count > 50 {
+                history.removeLast(history.count - 50)
+            }
+        }
+    }
+
+    private func updateHistoryOutcome(notifId: String, outcome: String) {
+        if let idx = history.firstIndex(where: { $0.notifId == notifId }) {
+            history[idx].outcomeBadge = outcome
+        }
     }
 }
