@@ -1,0 +1,769 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum CompanionTab: String, CaseIterable {
+    case notifications
+    case controls
+    case settings
+}
+
+struct MainCompanionView: View {
+    @Bindable var appState: AppState
+    let openPairWindow: () -> Void
+    let openEventsWindow: () -> Void
+
+    @State private var showSidebar: Bool = true
+    @State private var selectedTab: CompanionTab = .notifications
+    @State private var showHistoryInNotifTab: Bool = false
+    @State private var isDropTargeted: Bool = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if showSidebar {
+                sidebarView
+                    .frame(width: 272)
+                    .background(Color(red: 0.145, green: 0.145, blue: 0.16))
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+
+            mainWorkspaceView
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(red: 0.114, green: 0.114, blue: 0.125))
+        }
+        .preferredColorScheme(.dark)
+        .frame(minWidth: 760, minHeight: 540)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showSidebar)
+    }
+
+    // MARK: - Left Sidebar (Device Card)
+
+    private var sidebarView: some View {
+        VStack(spacing: 12) {
+            // Top controls row (leaves room for macOS traffic lights)
+            HStack {
+                Spacer()
+                Button {
+                    showSidebar.toggle()
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 13, weight: .medium))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .help("Hide Sidebar")
+            }
+            .padding(.top, 10)
+            .padding(.horizontal, 14)
+
+            Text(appState.connectedDeviceName ?? appState.pairedDeviceName ?? "No Device Paired")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+                .lineLimit(1)
+
+            phonePreviewCard
+                .padding(.horizontal, 18)
+                .padding(.bottom, 18)
+        }
+    }
+
+    private var phonePreviewCard: some View {
+        ZStack {
+            // Scenic alpine-inspired layered gradient wallpaper
+            LinearGradient(
+                colors: [
+                    Color(red: 0.23, green: 0.30, blue: 0.36),
+                    Color(red: 0.18, green: 0.27, blue: 0.25),
+                    Color(red: 0.28, green: 0.38, blue: 0.16),
+                    Color(red: 0.10, green: 0.19, blue: 0.09),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            // Subtle atmospheric mountain ridge silhouettes
+            GeometryReader { geo in
+                Path { p in
+                    let w = geo.size.width
+                    let h = geo.size.height
+                    p.move(to: CGPoint(x: 0, y: h * 0.44))
+                    p.addLine(to: CGPoint(x: w * 0.28, y: h * 0.24))
+                    p.addLine(to: CGPoint(x: w * 0.56, y: h * 0.38))
+                    p.addLine(to: CGPoint(x: w * 0.84, y: h * 0.18))
+                    p.addLine(to: CGPoint(x: w, y: h * 0.30))
+                    p.addLine(to: CGPoint(x: w, y: h))
+                    p.addLine(to: CGPoint(x: 0, y: h))
+                    p.closeSubpath()
+                }
+                .fill(Color.black.opacity(0.24))
+
+                Path { p in
+                    let w = geo.size.width
+                    let h = geo.size.height
+                    p.move(to: CGPoint(x: 0, y: h * 0.64))
+                    p.addQuadCurve(
+                        to: CGPoint(x: w, y: h * 0.56),
+                        control: CGPoint(x: w * 0.45, y: h * 0.48)
+                    )
+                    p.addLine(to: CGPoint(x: w, y: h))
+                    p.addLine(to: CGPoint(x: 0, y: h))
+                    p.closeSubpath()
+                }
+                .fill(Color(red: 0.16, green: 0.26, blue: 0.10).opacity(0.42))
+            }
+
+            VStack(spacing: 0) {
+                // Top Glass Status Pill (Wi-Fi + File/Drop)
+                HStack(spacing: 10) {
+                    Image(systemName: appState.isConnected ? "wifi" : "wifi.slash")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(appState.isConnected ? .white : .white.opacity(0.5))
+                    Image(systemName: appState.transferProgress != nil ? "arrow.down.doc.fill" : "tray.and.arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(appState.transferProgress != nil ? .green : .white.opacity(0.9))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
+                .padding(.top, 14)
+
+                Spacer()
+
+                // Live Stacked Lockscreen Clock or Active Call Mini-Overlay
+                if let call = appState.activeCall {
+                    VStack(spacing: 6) {
+                        Image(systemName: "phone.fill")
+                            .font(.title2)
+                            .foregroundStyle(.green)
+                        Text(call.title.isEmpty ? "Incoming Call" : call.title)
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if let connectedAt = call.callConnectedAtMs, call.callState == "active" {
+                            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
+                                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(.green)
+                            }
+                        } else {
+                            Text(call.callState?.capitalized ?? "Ringing")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.8))
+                        }
+                    }
+                    .padding(14)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                } else {
+                    TimelineView(.periodic(from: .now, by: 15.0)) { context in
+                        let comps = Calendar.current.dateComponents([.hour, .minute], from: context.date)
+                        let hh = String(format: "%02d", comps.hour ?? 0)
+                        let mm = String(format: "%02d", comps.minute ?? 0)
+                        VStack(spacing: -14) {
+                            Text(hh)
+                            Text(mm)
+                        }
+                        .font(.system(size: 62, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.32))
+                        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                    }
+                }
+
+                Spacer()
+
+                // 4 Quick Action Glass Circles
+                HStack(spacing: 10) {
+                    glassIconButton(
+                        icon: "square.and.arrow.up",
+                        isActive: false,
+                        help: "Send File to Phone",
+                        disabled: !appState.isConnected
+                    ) {
+                        appState.pickAndSendFile()
+                    }
+
+                    glassIconButton(
+                        icon: "folder",
+                        isActive: false,
+                        help: "Open Downloads Folder",
+                        disabled: false
+                    ) {
+                        if let url = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+
+                    glassIconButton(
+                        icon: appState.mirrorNotifications ? "bell.fill" : "bell",
+                        isActive: appState.mirrorNotifications,
+                        help: "Toggle Notification Mirroring",
+                        disabled: false
+                    ) {
+                        appState.mirrorNotifications.toggle()
+                    }
+
+                    glassIconButton(
+                        icon: appState.autoSyncClipboard ? "doc.on.clipboard.fill" : "doc.on.clipboard",
+                        isActive: appState.autoSyncClipboard,
+                        help: "Toggle Clipboard Auto-Sync",
+                        disabled: false
+                    ) {
+                        appState.autoSyncClipboard.toggle()
+                    }
+                }
+                .padding(.bottom, 10)
+
+                // Bottom Battery & Sound Pill
+                HStack(spacing: 10) {
+                    HStack(spacing: 5) {
+                        Image(systemName: appState.phoneIsCharging ? "battery.100percent.bolt" : "battery.75percent")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(appState.phoneIsCharging ? .green : .white)
+                        Text(appState.phoneBatteryPercent.map { "\($0)%" } ?? "--%")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.10), in: Capsule())
+
+                    Button {
+                        selectedTab = .controls
+                    } label: {
+                        Image(systemName: appState.phoneMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(appState.phoneMuted ? .red : .white)
+                            .frame(width: 36, height: 28)
+                            .background(Color.white.opacity(0.10), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Phone Sound Controls")
+                }
+                .padding(5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75))
+                .padding(.bottom, 12)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+    }
+
+    private func glassIconButton(
+        icon: String,
+        isActive: Bool,
+        help: String,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(isActive ? Color.accentColor : Color.white.opacity(disabled ? 0.45 : 0.95))
+                .frame(width: 36, height: 36)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(
+                    Circle().strokeBorder(
+                        isActive ? Color.accentColor.opacity(0.75) : Color.white.opacity(0.22),
+                        lineWidth: isActive ? 1.25 : 0.75
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+    }
+
+    // MARK: - Right Main Workspace
+
+    private var mainWorkspaceView: some View {
+        VStack(spacing: 0) {
+            // Top Floating Glass Tab Pill
+            ZStack {
+                if !showSidebar {
+                    HStack {
+                        Button {
+                            showSidebar = true
+                        } label: {
+                            Image(systemName: "sidebar.left")
+                                .font(.system(size: 13, weight: .medium))
+                                .frame(width: 28, height: 28)
+                                .background(Color.white.opacity(0.08), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.leading, 76)
+                        Spacer()
+                    }
+                }
+
+                HStack(spacing: 4) {
+                    topTabButton(.notifications, icon: "bell.fill", badge: !appState.mirroredNotifications.isEmpty)
+                    topTabButton(.controls, icon: "square.grid.2x2", badge: false)
+                    topTabButton(.settings, icon: "gearshape", badge: false)
+                }
+                .padding(4)
+                .background(Color.white.opacity(0.07), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+
+            // Tab Content
+            Group {
+                switch selectedTab {
+                case .notifications:
+                    notificationsTabView
+                case .controls:
+                    controlsTabView
+                case .settings:
+                    settingsTabView
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func topTabButton(_ tab: CompanionTab, icon: String, badge: Bool) -> some View {
+        let isSelected = selectedTab == tab
+        return Button {
+            selectedTab = tab
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(isSelected ? .white : .white.opacity(0.55))
+                    .frame(width: 34, height: 28)
+                    .background(isSelected ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
+                if badge {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 6, height: 6)
+                        .offset(x: -5, y: 4)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Notifications Tab
+
+    private var notificationsTabView: some View {
+        Group {
+            if appState.activeCall == nil && appState.mirroredNotifications.isEmpty && appState.notificationHistory.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer()
+                    Image(systemName: "bell.fill")
+                        .font(.system(size: 56))
+                        .foregroundStyle(Color.white.opacity(0.18))
+                    Text("You're all caught up!")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.82))
+                    Spacer()
+                }
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let call = appState.activeCall {
+                            callCard(call)
+                        }
+
+                        HStack {
+                            Picker("", selection: $showHistoryInNotifTab) {
+                                Text("Active (\(appState.mirroredNotifications.count))").tag(false)
+                                Text("History (\(appState.notificationHistory.count))").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .frame(maxWidth: 240)
+
+                            Spacer()
+
+                            if showHistoryInNotifTab && !appState.notificationHistory.isEmpty {
+                                Button("Clear History") {
+                                    appState.clearHistory()
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if showHistoryInNotifTab {
+                            if appState.notificationHistory.isEmpty {
+                                Text("No history yet.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 8)
+                            } else {
+                                ForEach(appState.notificationHistory) { item in
+                                    CompanionHistoryRow(item: item)
+                                }
+                            }
+                        } else {
+                            if appState.mirroredNotifications.isEmpty {
+                                VStack(spacing: 8) {
+                                    Image(systemName: "bell.fill")
+                                        .font(.system(size: 32))
+                                        .foregroundStyle(.white.opacity(0.2))
+                                    Text("No active notifications")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 36)
+                            } else {
+                                ForEach(appState.mirroredNotifications) { notif in
+                                    CompanionNotificationRow(
+                                        notif: notif,
+                                        onReply: { text in appState.sendQuickReply(notifId: notif.notifId, text: text) },
+                                        onDismiss: { appState.dismissNotification(notifId: notif.notifId) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    .padding(24)
+                }
+            }
+        }
+    }
+
+    private func callCard(_ call: NotifPostPayload) -> some View {
+        let isEnding = call.callState == "ending"
+        let isActive = call.callState == "active"
+        let isDialing = call.callState == "dialing"
+        let isConnecting = call.callState == "connecting"
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Image(systemName: isActive ? "phone.fill" : "phone.arrow.down.left.fill")
+                    .font(.title3)
+                    .foregroundStyle(isEnding ? .red : .green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(call.title.isEmpty ? "Incoming Call" : call.title)
+                        .font(.headline)
+                    if let connectedAt = call.callConnectedAtMs, (isActive || isEnding) {
+                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                            Text("\(call.appName) · \(CallDurationFormatter.format(since: connectedAt, now: context.date))")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(isEnding ? .red : .green)
+                        }
+                    } else {
+                        Text(isEnding ? "Ending…" : (isConnecting ? "Connecting…" : (isDialing ? "Dialing…" : call.appName)))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if isActive || isDialing || isConnecting || isEnding {
+                    Button(isEnding ? "Ending" : "End") {
+                        appState.sendCallAction(notifId: call.notifId, action: "end")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .disabled(isEnding)
+                } else {
+                    Button("Answer") {
+                        appState.sendCallAction(notifId: call.notifId, action: "answer")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    Button("Decline") {
+                        appState.sendCallAction(notifId: call.notifId, action: "decline")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                }
+            }
+            if let status = appState.callStatusMessage, !status.isEmpty {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(14)
+        .background((isEnding ? Color.red : Color.green).opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    // MARK: - Controls & Files Tab
+
+    private var controlsTabView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Phone Sound Card
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label("Phone Sound", systemImage: appState.phoneMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.headline)
+                        Spacer()
+                        Text("\(Int((appState.phoneVolume * 100).rounded()))%")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button(appState.phoneMuted ? "Unmute" : "Mute") {
+                            appState.setPhoneMuted(!appState.phoneMuted)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    Slider(
+                        value: Binding(
+                            get: { appState.phoneVolume },
+                            set: { appState.setPhoneVolume($0) }
+                        ),
+                        in: 0.0...1.0
+                    )
+                    .disabled(!appState.isConnected)
+
+                    Picker(
+                        "Ringer Mode",
+                        selection: Binding(
+                            get: { appState.phoneRingerMode },
+                            set: { appState.setPhoneRingerMode($0) }
+                        )
+                    ) {
+                        Text("Normal").tag("normal")
+                        Text("Vibrate").tag("vibrate")
+                        Text("Silent").tag("silent")
+                    }
+                    .pickerStyle(.segmented)
+                    .disabled(!appState.isConnected)
+
+                    if let err = appState.phoneControlError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+                .padding(16)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+                // File Transfer Card
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label("File Transfer", systemImage: "doc.badge.arrow.up")
+                            .font(.headline)
+                        Spacer()
+                        Button("Choose File…") {
+                            appState.pickAndSendFile()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!appState.isConnected)
+                    }
+
+                    if let tx = appState.transferProgress, tx.totalBytes > 0 {
+                        let pct = Double(tx.bytesTransferred) / Double(tx.totalBytes)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(tx.isOutbound ? "Sending" : "Receiving") \(tx.fileName) (\(Int(pct * 100))%)")
+                                .font(.caption)
+                            ProgressView(value: pct)
+                        }
+                    } else if let lastFile = appState.lastReceivedFileName {
+                        Text("Last received: \(lastFile)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(appState.isConnected ? "Send files to your Android device's Downloads/EcoSync folder." : "Connect your phone to transfer files.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(16)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+            }
+            .padding(24)
+        }
+    }
+
+    // MARK: - Settings Tab
+
+    private var settingsTabView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Sync Preferences
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Sync Preferences")
+                        .font(.headline)
+
+                    Toggle("Auto-Sync Mac Clipboard", isOn: $appState.autoSyncClipboard)
+                        .toggleStyle(.switch)
+
+                    Toggle("Mirror Phone Notifications & Calls", isOn: $appState.mirrorNotifications)
+                        .toggleStyle(.switch)
+                }
+                .padding(16)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+                // Pairing & Diagnostics
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Connection & Pairing")
+                        .font(.headline)
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(appState.connectedDeviceName ?? appState.pairedDeviceName ?? "Not Paired")
+                                .font(.subheadline.weight(.medium))
+                            Text("TLS 1.3 WebSocket · Port \(String(appState.boundPort))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Pair Device…") {
+                            openPairWindow()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!appState.isListenerReady)
+                    }
+
+                    Divider()
+
+                    HStack {
+                        Button("View Event Log") {
+                            openEventsWindow()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Spacer()
+
+                        if appState.pairedDeviceName != nil || appState.isConnected {
+                            Button("Unpair Device") {
+                                appState.unpair()
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(.red)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(16)
+                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+            }
+            .padding(24)
+        }
+    }
+}
+
+private struct CompanionNotificationRow: View {
+    let notif: NotifPostPayload
+    let onReply: (String) -> Void
+    let onDismiss: () -> Void
+    @State private var replyText = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(notif.appName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            if !notif.title.isEmpty {
+                Text(notif.title)
+                    .font(.subheadline.weight(.semibold))
+            }
+            if !notif.text.isEmpty {
+                Text(notif.text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if notif.canReply {
+                HStack(spacing: 8) {
+                    TextField(notif.replyLabel ?? "Reply…", text: $replyText)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            let t = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !t.isEmpty else { return }
+                            onReply(t)
+                            replyText = ""
+                        }
+                    Button("Send") {
+                        let t = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !t.isEmpty else { return }
+                        onReply(t)
+                        replyText = ""
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+    }
+}
+
+private struct CompanionHistoryRow: View {
+    let item: MirroredHistoryItem
+
+    private static let timeFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.timeStyle = .short
+        return f
+    }()
+
+    private var badgeColor: Color {
+        guard let badge = item.outcomeBadge else { return .secondary }
+        if badge.contains("Missed") { return .red }
+        if badge.contains("Declined") { return .orange }
+        if badge.contains("Answered") || badge == "Active" { return .green }
+        if badge == "Replied" { return .blue }
+        return .secondary
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: item.isCall ? "phone.fill" : "bell.fill")
+                    .font(.caption)
+                    .foregroundStyle(badgeColor)
+                Text(item.appName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let badge = item.outcomeBadge {
+                    Text(badge)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(badgeColor.opacity(0.18), in: Capsule())
+                        .foregroundStyle(badgeColor)
+                }
+                Text(Self.timeFmt.string(from: item.timestamp))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            if !item.title.isEmpty {
+                Text(item.title)
+                    .font(.subheadline.weight(.semibold))
+            }
+            if !item.body.isEmpty {
+                Text(item.body)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+    }
+}

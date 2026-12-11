@@ -10,6 +10,10 @@ struct EcoSyncMacApp: App {
         MenuBarExtra {
             MenuBarPopoverView(
                 appState: appDelegate.appState,
+                openMainWindow: {
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                    openWindow(id: "main")
+                },
                 openPairWindow: {
                     NSApplication.shared.activate(ignoringOtherApps: true)
                     openWindow(id: "pair")
@@ -30,6 +34,22 @@ struct EcoSyncMacApp: App {
             )
         }
         .menuBarExtraStyle(.window)
+
+        Window("EcoSync", id: "main") {
+            MainCompanionView(
+                appState: appDelegate.appState,
+                openPairWindow: {
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                    openWindow(id: "pair")
+                },
+                openEventsWindow: {
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                    openWindow(id: "events")
+                }
+            )
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 900, height: 580)
 
         Window("Pair Android Device", id: "pair") {
             PairingWindowView(appState: appDelegate.appState)
@@ -104,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 private struct MenuBarPopoverView: View {
     @Bindable var appState: AppState
+    let openMainWindow: () -> Void
     let openPairWindow: () -> Void
     let openHistoryWindow: () -> Void
     let openEventsWindow: () -> Void
@@ -416,6 +437,14 @@ private struct MenuBarPopoverView: View {
 
             // Footer
             HStack(spacing: 12) {
+                Button {
+                    openMainWindow()
+                } label: {
+                    Label("Open App", systemImage: "macwindow")
+                }
+                .buttonStyle(.borderless)
+                .font(.caption2)
+
                 Button {
                     openHistoryWindow()
                 } label: {
