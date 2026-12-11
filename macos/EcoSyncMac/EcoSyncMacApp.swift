@@ -8,19 +8,24 @@ struct EcoSyncMacApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarContentView(appState: appDelegate.appState, openPairWindow: {
-                NSApplication.shared.activate(ignoringOtherApps: true)
-                openWindow(id: "pair")
-            }, openEventsWindow: {
-                NSApplication.shared.activate(ignoringOtherApps: true)
-                openWindow(id: "events")
-            })
+            MenuBarPopoverView(
+                appState: appDelegate.appState,
+                openPairWindow: {
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                    openWindow(id: "pair")
+                },
+                openEventsWindow: {
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                    openWindow(id: "events")
+                }
+            )
         } label: {
             Label(
                 "EcoSync",
                 systemImage: appDelegate.appState.isConnected ? "iphone.and.arrow.forward" : "iphone.slash"
             )
         }
+        .menuBarExtraStyle(.window)
 
         Window("Pair Android Device", id: "pair") {
             PairingWindowView(appState: appDelegate.appState)
@@ -30,7 +35,7 @@ struct EcoSyncMacApp: App {
         Window("EcoSync Events (Last 50)", id: "events") {
             EventsWindowView(appState: appDelegate.appState)
         }
-        .defaultSize(width: 560, height: 360)
+        .defaultSize(width: 580, height: 380)
     }
 }
 
@@ -88,65 +93,218 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-private struct MenuBarContentView: View {
+private struct MenuBarPopoverView: View {
     @Bindable var appState: AppState
     let openPairWindow: () -> Void
     let openEventsWindow: () -> Void
 
     var body: some View {
-        if let err = appState.startupError {
-            Text("Error: \(err)")
-        } else {
-            Text(appState.isConnected ? "Status: Connected" : "Status: Disconnected")
-            if let name = appState.connectedDeviceName ?? appState.pairedDeviceName {
-                Text("Device: \(name)")
-            } else {
-                Text("Device: None paired")
+        VStack(alignment: .leading, spacing: 12) {
+            // Header Card
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(appState.isConnected ? Color.green : Color.secondary.opacity(0.4))
+                    .frame(width: 10, height: 10)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(appState.connectedDeviceName ?? appState.pairedDeviceName ?? "No Device Paired")
+                        .font(.headline)
+                    Text(
+                        appState.startupError ?? (appState.isConnected
+                            ? "Connected · Port \(String(appState.boundPort))"
+                            : (appState.boundPort > 0 ? "Listening · Port \(String(appState.boundPort))" : "Starting…"))
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    openPairWindow()
+                } label: {
+                    Label("Pair", systemImage: "qrcode")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!appState.isListenerReady)
             }
-            if appState.boundPort > 0 {
-                Text("Port: \(String(appState.boundPort))")
+            .padding(10)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+
+            // Active Incoming Call Card
+            if let call = appState.activeCall {
+                HStack(spacing: 10) {
+                    Image(systemName: "phone.arrow.down.left.fill")
+                        .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(call.title.isEmpty ? "Incoming Call" : call.title)
+                            .font(.subheadline.weight(.semibold))
+                        Text(call.appName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Answer") {
+                        appState.sendCallAction(notifId: call.notifId, action: "answer")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.small)
+                    Button("Decline") {
+                        appState.sendCallAction(notifId: call.notifId, action: "decline")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                }
+                .padding(10)
+                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             }
+
+            // Active File Transfer Progress
             if let tx = appState.transferProgress, tx.totalBytes > 0 {
-                let pct = Int((Double(tx.bytesTransferred) / Double(tx.totalBytes)) * 100.0)
-                Text("\(tx.isOutbound ? "Sending" : "Receiving") \(tx.fileName) (\(pct)%)")
+                let pct = Double(tx.bytesTransferred) / Double(tx.totalBytes)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(tx.isOutbound ? "Sending" : "Receiving") \(tx.fileName) (\(Int(pct * 100))%)")
+                        .font(.caption.weight(.medium))
+                    ProgressView(value: pct)
+                }
+                .padding(8)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             } else if let lastFile = appState.lastReceivedFileName {
-                Text("Last file: \(lastFile)")
+                Text("Last received: \(lastFile)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            // Quick Toggles & Actions
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button {
+                        appState.pickAndSendFile()
+                    } label: {
+                        Label("Send File…", systemImage: "doc.badge.arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .disabled(!appState.isConnected)
+                }
+
+                Toggle("Auto-Sync Clipboard", isOn: $appState.autoSyncClipboard)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
+                Toggle("Mirror Notifications & Calls", isOn: $appState.mirrorNotifications)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+
+            // Recent Mirrored Notifications
+            if !appState.mirroredNotifications.isEmpty {
+                Divider()
+                Text("Recent Notifications")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(appState.mirroredNotifications.prefix(5)) { notif in
+                            NotificationRowView(
+                                notif: notif,
+                                onReply: { text in appState.sendQuickReply(notifId: notif.notifId, text: text) },
+                                onDismiss: { appState.dismissNotification(notifId: notif.notifId) }
+                            )
+                        }
+                    }
+                }
+                .frame(maxHeight: 160)
+            }
+
+            Divider()
+
+            // Footer
+            HStack {
+                Button("Events (\(appState.recentEvents.count))") {
+                    openEventsWindow()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+
+                Spacer()
+
+                Button("Unpair") {
+                    appState.unpair()
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .disabled(appState.pairedDeviceName == nil && !appState.isConnected)
+
+                Button("Quit") {
+                    NSApplication.shared.terminate(nil)
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .keyboardShortcut("q")
             }
         }
+        .padding(14)
+        .frame(width: 340)
+    }
+}
 
-        Divider()
+private struct NotificationRowView: View {
+    let notif: NotifPostPayload
+    let onReply: (String) -> Void
+    let onDismiss: () -> Void
+    @State private var replyText = ""
 
-        Button("Send File…") {
-            appState.pickAndSendFile()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(notif.appName)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            if !notif.title.isEmpty {
+                Text(notif.title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            if !notif.text.isEmpty {
+                Text(notif.text)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            if notif.canReply {
+                HStack(spacing: 4) {
+                    TextField(notif.replyLabel ?? "Reply…", text: $replyText)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.mini)
+                        .onSubmit {
+                            let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !trimmed.isEmpty else { return }
+                            onReply(trimmed)
+                            replyText = ""
+                        }
+                    Button("Send") {
+                        let trimmed = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        onReply(trimmed)
+                        replyText = ""
+                    }
+                    .controlSize(.mini)
+                    .disabled(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
-        .disabled(!appState.isConnected)
-
-        Toggle("Auto-Sync Clipboard", isOn: $appState.autoSyncClipboard)
-
-        Divider()
-
-        Button("Pair Device…") {
-            openPairWindow()
-        }
-        .disabled(!appState.isListenerReady)
-
-        Button("Unpair") {
-            appState.unpair()
-        }
-        .disabled(appState.pairedDeviceName == nil && !appState.isConnected)
-
-        Divider()
-
-        Button("Recent Events (\(appState.recentEvents.count))…") {
-            openEventsWindow()
-        }
-
-        Divider()
-
-        Button("Quit EcoSync") {
-            NSApplication.shared.terminate(nil)
-        }
-        .keyboardShortcut("q")
+        .padding(8)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

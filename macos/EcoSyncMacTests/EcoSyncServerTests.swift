@@ -660,6 +660,111 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertEqual(lowRej.reason, "insufficient_space")
     }
 
+    // MARK: - Phase 3 Tests (Notifications, Quick Replies & Call Controls)
+
+    @MainActor
+    func testNotificationBridgePostReplyDismissAndCallAction() {
+        let presenter = MockNotificationPresenter()
+        let bridge = NotificationBridge(presenter: presenter)
+
+        let msg = NotifPostPayload(
+            notifId: "n-1",
+            packageName: "com.whatsapp",
+            appName: "WhatsApp",
+            title: "Alex",
+            text: "Coffee?",
+            timestampMs: 1_700_000_000,
+            canReply: true,
+            replyLabel: "Reply",
+            isCall: false
+        )
+
+        // When disabled, notifications are ignored
+        bridge.handleInboundPost(msg)
+        XCTAssertTrue(presenter.posted.isEmpty)
+
+        // Enable and receive notification + incoming call
+        bridge.isEnabled = true
+        bridge.handleInboundPost(msg)
+        XCTAssertEqual(presenter.posted.count, 1)
+        XCTAssertEqual(bridge.activeNotifications.count, 1)
+
+        var sentReply: NotifReplyPayload?
+        bridge.onSendReply = { sentReply = $0 }
+        bridge.sendReply(notifId: "n-1", replyText: "Yes!")
+        XCTAssertEqual(sentReply?.replyText, "Yes!")
+
+        var sentDismiss: NotifDismissPayload?
+        bridge.onSendDismiss = { sentDismiss = $0 }
+        bridge.dismissFromMac(notifId: "n-1")
+        XCTAssertEqual(sentDismiss?.notifId, "n-1")
+        XCTAssertTrue(bridge.activeNotifications.isEmpty)
+        XCTAssertTrue(presenter.removedIds.contains("n-1"))
+
+        let call = NotifPostPayload(
+            notifId: "c-1",
+            packageName: "com.samsung.android.dialer",
+            appName: "Phone",
+            title: "Mom",
+            text: "Incoming voice call",
+            timestampMs: 1_700_000_100,
+            canReply: false,
+            replyLabel: nil,
+            isCall: true
+        )
+        bridge.handleInboundPost(call)
+        XCTAssertEqual(bridge.activeCall?.notifId, "c-1")
+
+        var sentCallAction: CallActionPayload?
+        bridge.onSendCallAction = { sentCallAction = $0 }
+        bridge.sendCallAction(notifId: "c-1", action: "answer")
+        XCTAssertEqual(sentCallAction?.action, "answer")
+        XCTAssertNil(bridge.activeCall)
+    }
+
+    func testServerRoutesNotifPostReplyDismissAndCallActionOverLoopback() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        var receivedPost: NotifPostPayload?
+        var receivedDismiss: NotifDismissPayload?
+        server.onNotifPost = { receivedPost = $0 }
+        server.onNotifDismiss = { receivedDismiss = $0 }
+
+        let (client, _) = try await pairClient(server: server, store: store)
+
+        let post = NotifPostPayload(
+            notifId: "notif-abc",
+            packageName: "com.whatsapp",
+            appName: "WhatsApp",
+            title: "Sam",
+            text: "Ping",
+            timestampMs: 1_700_000_000,
+            canReply: true,
+            replyLabel: "Reply",
+            isCall: false
+        )
+        try await client.send(Envelope(type: .notifPost, payload: post))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(receivedPost, post)
+
+        server.sendNotifReply(NotifReplyPayload(notifId: "notif-abc", replyText: "Pong!"))
+        let replyEnv: Envelope<NotifReplyPayload> = try await client.receive(Envelope<NotifReplyPayload>.self)
+        XCTAssertEqual(replyEnv.type, .notifReply)
+        XCTAssertEqual(replyEnv.payload.replyText, "Pong!")
+
+        server.sendCallAction(CallActionPayload(notifId: "call-1", action: "decline"))
+        let callEnv: Envelope<CallActionPayload> = try await client.receive(Envelope<CallActionPayload>.self)
+        XCTAssertEqual(callEnv.type, .callAction)
+        XCTAssertEqual(callEnv.payload.action, "decline")
+
+        try await client.send(Envelope(type: .notifDismiss, payload: NotifDismissPayload(notifId: "notif-abc")))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(receivedDismiss?.notifId, "notif-abc")
+        client.close()
+    }
+
     func testClipSetSyncAndLoopPrevention() async throws {
         let store = makeStore()
         let server = try makeServer(store: store)
@@ -847,5 +952,28 @@ private final class LoopbackClient {
 
     func close() {
         conn.cancel()
+    }
+}
+
+@MainActor
+private final class MockNotificationPresenter: NotificationPresenting {
+    var posted: [NotifPostPayload] = []
+    var removedIds: [String] = []
+    var authRequested = false
+
+    func requestAuthorizationIfNeeded() {
+        authRequested = true
+    }
+
+    func postNotification(_ notif: NotifPostPayload) {
+        posted.append(notif)
+    }
+
+    func removeNotification(notifId: String) {
+        removedIds.append(notifId)
+    }
+
+    func removeAllMirrored() {
+        posted.removeAll()
     }
 }

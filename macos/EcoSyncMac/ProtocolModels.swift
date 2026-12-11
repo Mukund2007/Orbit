@@ -23,6 +23,11 @@ enum MessageType: String, Codable {
     case fileAccept = "file_accept"
     case fileReject = "file_reject"
     case fileComplete = "file_complete"
+    case notifPost = "notif_post"
+    case notifDismiss = "notif_dismiss"
+    case notifReply = "notif_reply"
+    case notifReplyResult = "notif_reply_result"
+    case callAction = "call_action"
 }
 
 struct EnvelopeHeader: Decodable {
@@ -123,6 +128,42 @@ struct FileCompletePayload: Codable {
     let transferId: String
     let sha256: String
     let ok: Bool
+}
+
+// MARK: - Phase 3 Payloads (Notifications & Call Control)
+
+struct NotifPostPayload: Codable, Identifiable, Equatable {
+    let notifId: String
+    let packageName: String
+    let appName: String
+    let title: String
+    let text: String
+    let timestampMs: Int64
+    let canReply: Bool
+    let replyLabel: String?
+    let isCall: Bool
+
+    var id: String { notifId }
+}
+
+struct NotifDismissPayload: Codable, Equatable {
+    let notifId: String
+}
+
+struct NotifReplyPayload: Codable, Equatable {
+    let notifId: String
+    let replyText: String
+}
+
+struct NotifReplyResultPayload: Codable, Equatable {
+    let notifId: String
+    let ok: Bool
+    let error: String?
+}
+
+struct CallActionPayload: Codable, Equatable {
+    let notifId: String
+    let action: String // "answer" | "decline"
 }
 
 enum BinaryChunkCodec {

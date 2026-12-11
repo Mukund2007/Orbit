@@ -40,6 +40,9 @@ final class EcoSyncServer: @unchecked Sendable {
     var onConnectionStateChange: ((Bool, String?) -> Void)?
     var onBoundPortChange: ((UInt16) -> Void)?
     var onClipReceived: ((ClipSetPayload) -> Void)?
+    var onNotifPost: ((NotifPostPayload) -> Void)?
+    var onNotifDismiss: ((NotifDismissPayload) -> Void)?
+    var onNotifReplyResult: ((NotifReplyResultPayload) -> Void)?
 
     init(
         identity: SecIdentity,
@@ -168,6 +171,33 @@ final class EcoSyncServer: @unchecked Sendable {
                 return
             }
             session.sendEnvelope(Envelope(type: .fileOffer, payload: offer))
+        }
+    }
+
+    func sendNotifReply(_ payload: NotifReplyPayload) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for session in self.activeConnections.values where session.isAuthenticated {
+                session.sendEnvelope(Envelope(type: .notifReply, payload: payload))
+            }
+        }
+    }
+
+    func sendNotifDismiss(_ payload: NotifDismissPayload) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for session in self.activeConnections.values where session.isAuthenticated {
+                session.sendEnvelope(Envelope(type: .notifDismiss, payload: payload))
+            }
+        }
+    }
+
+    func sendCallAction(_ payload: CallActionPayload) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for session in self.activeConnections.values where session.isAuthenticated {
+                session.sendEnvelope(Envelope(type: .callAction, payload: payload))
+            }
         }
     }
 
@@ -338,6 +368,15 @@ final class EcoSyncServer: @unchecked Sendable {
             onClipReceived: { [weak self] payload in
                 self?.onClipReceived?(payload)
             },
+            onNotifPost: { [weak self] payload in
+                self?.onNotifPost?(payload)
+            },
+            onNotifDismiss: { [weak self] payload in
+                self?.onNotifDismiss?(payload)
+            },
+            onNotifReplyResult: { [weak self] payload in
+                self?.onNotifReplyResult?(payload)
+            },
             onClosed: { [weak self] sessionId, wasAuth in
                 self?.activeConnections.removeValue(forKey: sessionId)
                 if wasAuth {
@@ -365,6 +404,9 @@ private final class ClientSession {
     private let logInboundDetails: Bool
     private let onAuthenticated: (String) -> Void
     private let onClipReceived: (ClipSetPayload) -> Void
+    private let onNotifPost: (NotifPostPayload) -> Void
+    private let onNotifDismiss: (NotifDismissPayload) -> Void
+    private let onNotifReplyResult: (NotifReplyResultPayload) -> Void
     private let onClosed: (ObjectIdentifier, Bool) -> Void
 
     private var idleTimer: DispatchSourceTimer?
@@ -383,6 +425,9 @@ private final class ClientSession {
         logInboundDetails: Bool,
         onAuthenticated: @escaping (String) -> Void,
         onClipReceived: @escaping (ClipSetPayload) -> Void,
+        onNotifPost: @escaping (NotifPostPayload) -> Void,
+        onNotifDismiss: @escaping (NotifDismissPayload) -> Void,
+        onNotifReplyResult: @escaping (NotifReplyResultPayload) -> Void,
         onClosed: @escaping (ObjectIdentifier, Bool) -> Void
     ) {
         self.connection = connection
@@ -396,6 +441,9 @@ private final class ClientSession {
         self.logInboundDetails = logInboundDetails
         self.onAuthenticated = onAuthenticated
         self.onClipReceived = onClipReceived
+        self.onNotifPost = onNotifPost
+        self.onNotifDismiss = onNotifDismiss
+        self.onNotifReplyResult = onNotifReplyResult
         self.onClosed = onClosed
     }
 
@@ -627,7 +675,30 @@ private final class ClientSession {
                 _ = fileTransferManager.handleComplete(env.payload)
             }
 
-        case .pairOk, .pong, .error:
+        case .notifPost:
+            guard isAuthenticated else {
+                sendError(code: "UNAUTHORIZED", message: "Authenticate with hello first", fatal: true)
+                return
+            }
+            guard let env = try? decoder.decode(Envelope<NotifPostPayload>.self, from: data) else {
+                sendError(code: "BAD_ENVELOPE", message: "Invalid notif_post payload", fatal: false)
+                return
+            }
+            onNotifPost(env.payload)
+
+        case .notifDismiss:
+            guard isAuthenticated else { return }
+            if let env = try? decoder.decode(Envelope<NotifDismissPayload>.self, from: data) {
+                onNotifDismiss(env.payload)
+            }
+
+        case .notifReplyResult:
+            guard isAuthenticated else { return }
+            if let env = try? decoder.decode(Envelope<NotifReplyResultPayload>.self, from: data) {
+                onNotifReplyResult(env.payload)
+            }
+
+        case .pairOk, .pong, .error, .notifReply, .callAction:
             sendError(code: "BAD_ENVELOPE", message: "Unexpected message type \(header.type)", fatal: false)
         }
     }

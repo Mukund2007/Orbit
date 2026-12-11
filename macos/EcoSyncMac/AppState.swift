@@ -23,13 +23,28 @@ final class AppState {
     var autoSyncClipboard: Bool = false {
         didSet { clipboardMonitor?.isEnabled = autoSyncClipboard }
     }
+    var mirrorNotifications: Bool = false {
+        didSet {
+            notificationBridge?.isEnabled = mirrorNotifications
+            if mirrorNotifications {
+                notificationBridge?.requestPermission()
+            } else {
+                floatingPopup.hide()
+            }
+        }
+    }
+
     var transferProgress: FileTransferProgress?
     var lastReceivedFileName: String?
+    var mirroredNotifications: [NotifPostPayload] = []
+    var activeCall: NotifPostPayload?
 
     private var server: EcoSyncServer?
     private var pairingStore: PairingStore?
     private var clipboardMonitor: ClipboardMonitor?
     private var fileTransferManager: FileTransferManager?
+    private var notificationBridge: NotificationBridge?
+    private let floatingPopup = FloatingPopupController()
     private var certFingerprint: String = ""
     private var countdownTimer: Timer?
 
@@ -68,12 +83,43 @@ final class AppState {
             clip.isEnabled = autoSyncClipboard
             self.clipboardMonitor = clip
 
+            let systemCenter = SystemNotificationCenter()
+            let notifBridge = NotificationBridge(presenter: systemCenter)
+            notifBridge.isEnabled = mirrorNotifications
+            self.notificationBridge = notifBridge
+
             let srv = EcoSyncServer(
                 identity: bundle.identity,
                 fingerprint: bundle.fingerprint,
                 pairingStore: store,
                 fileTransferManager: ftm
             )
+
+            systemCenter.onReply = { [weak notifBridge] notifId, replyText in
+                notifBridge?.sendReply(notifId: notifId, replyText: replyText)
+            }
+            systemCenter.onDismiss = { [weak notifBridge] notifId in
+                notifBridge?.dismissFromMac(notifId: notifId)
+            }
+            systemCenter.onCallAction = { [weak notifBridge] notifId, action in
+                notifBridge?.sendCallAction(notifId: notifId, action: action)
+            }
+
+            notifBridge.onSendReply = { [weak srv] payload in
+                srv?.sendNotifReply(payload)
+            }
+            notifBridge.onSendDismiss = { [weak srv] payload in
+                srv?.sendNotifDismiss(payload)
+            }
+            notifBridge.onSendCallAction = { [weak srv] payload in
+                srv?.sendCallAction(payload)
+            }
+            notifBridge.onUpdate = { [weak self, weak notifBridge] in
+                guard let self, let notifBridge else { return }
+                self.mirroredNotifications = notifBridge.activeNotifications
+                self.activeCall = notifBridge.activeCall
+            }
+
             clip.onLocalClipboardChanged = { [weak srv] payload in
                 srv?.sendClip(payload)
             }
@@ -82,6 +128,40 @@ final class AppState {
                     _ = clip?.applyRemoteClipboard(payload)
                 }
             }
+            srv.onNotifPost = { [weak self, weak notifBridge] payload in
+                Task { @MainActor in
+                    guard let self, let notifBridge, notifBridge.isEnabled else { return }
+                    notifBridge.handleInboundPost(payload)
+                    if payload.isCall {
+                        self.floatingPopup.showCall(payload) { action in
+                            notifBridge.sendCallAction(notifId: payload.notifId, action: action)
+                        }
+                    } else {
+                        self.floatingPopup.showNotification(
+                            payload,
+                            onReply: { replyText in
+                                notifBridge.sendReply(notifId: payload.notifId, replyText: replyText)
+                            },
+                            onDismiss: {
+                                notifBridge.dismissFromMac(notifId: payload.notifId)
+                            }
+                        )
+                    }
+                }
+            }
+            srv.onNotifDismiss = { [weak self, weak notifBridge] payload in
+                Task { @MainActor in
+                    guard let self, let notifBridge else { return }
+                    if self.activeCall?.notifId == payload.notifId {
+                        self.floatingPopup.hide()
+                    }
+                    notifBridge.handleInboundDismiss(payload)
+                }
+            }
+            srv.onNotifReplyResult = { result in
+                EcoSyncLogger.log("Notif", "Reply result ok=\(result.ok) err=\(result.error ?? "none")")
+            }
+
             srv.onConnectionStateChange = { [weak self] connected, deviceName in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -95,6 +175,7 @@ final class AppState {
                         }
                     } else {
                         self.clipboardMonitor?.stop()
+                        self.floatingPopup.hide()
                     }
                 }
             }
@@ -155,11 +236,26 @@ final class AppState {
 
     func unpair() {
         clipboardMonitor?.stop()
+        notificationBridge?.clearAll()
+        floatingPopup.hide()
         server?.unpairConnectedClient()
         isConnected = false
         connectedDeviceName = nil
         pairedDeviceName = nil
         transferProgress = nil
+    }
+
+    func sendQuickReply(notifId: String, text: String) {
+        notificationBridge?.sendReply(notifId: notifId, replyText: text)
+    }
+
+    func dismissNotification(notifId: String) {
+        notificationBridge?.dismissFromMac(notifId: notifId)
+    }
+
+    func sendCallAction(notifId: String, action: String) {
+        floatingPopup.hide()
+        notificationBridge?.sendCallAction(notifId: notifId, action: action)
     }
 
     func pickAndSendFile() {
