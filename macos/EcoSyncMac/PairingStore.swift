@@ -95,7 +95,7 @@ final class PairingStore: @unchecked Sendable {
     private var cachedPairedDevice: PairedDeviceRecord?
 
     let macDeviceId: String
-    let macDeviceName: String
+    var macDeviceName: String
 
     init(
         storage: CredentialStorage = KeychainCredentialStorage(),

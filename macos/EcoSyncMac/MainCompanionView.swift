@@ -7,6 +7,16 @@ enum CompanionTab: String, CaseIterable {
     case settings
 }
 
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case myMac
+    case sync
+    case notifications
+    case files
+    case menubar
+
+    var id: String { rawValue }
+}
+
 struct MainCompanionView: View {
     @Bindable var appState: AppState
     let openPairWindow: () -> Void
@@ -14,6 +24,9 @@ struct MainCompanionView: View {
 
     @State private var showSidebar: Bool = true
     @State private var selectedTab: CompanionTab = .notifications
+    @State private var selectedSettingsSection: SettingsSection = .myMac
+    @State private var macNameDraft: String = ""
+    @State private var portDraft: String = ""
     @State private var showHistoryInNotifTab: Bool = false
     @State private var showConnectionPopover: Bool = false
     @State private var showSoundPopover: Bool = false
@@ -750,87 +763,337 @@ struct MainCompanionView: View {
     // MARK: - Settings Tab
 
     private var settingsTabView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                // Sync Preferences
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Sync Preferences")
-                        .font(.headline)
+        HStack(spacing: 0) {
+            // Left Settings Sidebar
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Settings")
+                    .font(.system(size: 20, weight: .bold))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
 
-                    Toggle("Auto-Sync Mac Clipboard", isOn: $appState.autoSyncClipboard)
-                        .toggleStyle(.switch)
+                settingsNavRow(
+                    section: .myMac,
+                    icon: "laptopcomputer",
+                    title: "My Mac",
+                    subtitle: appState.displayMacName
+                )
+                settingsNavRow(
+                    section: .sync,
+                    icon: "arrow.triangle.2.circlepath",
+                    title: "Sync",
+                    subtitle: nil
+                )
+                settingsNavRow(
+                    section: .notifications,
+                    icon: "bell.fill",
+                    title: "Notifications & Alerts",
+                    subtitle: nil
+                )
+                settingsNavRow(
+                    section: .files,
+                    icon: "tray.and.arrow.down.fill",
+                    title: "Quick Share & Files",
+                    subtitle: nil
+                )
+                settingsNavRow(
+                    section: .menubar,
+                    icon: "menubar.rectangle",
+                    title: "Menubar & Events",
+                    subtitle: nil
+                )
 
-                    Toggle("Mirror Phone Notifications & Calls", isOn: $appState.mirrorNotifications)
-                        .toggleStyle(.switch)
-                }
-                .padding(16)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
-
-                // Pairing & Diagnostics
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Connection & Pairing")
-                        .font(.headline)
-
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(appState.displayPhoneName)
-                                .font(.subheadline.weight(.medium))
-                            Text("TLS 1.3 WebSocket · Port \(String(appState.boundPort))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Pair Device…") {
-                            openPairWindow()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(!appState.isListenerReady)
-                    }
-
-                    HStack(spacing: 8) {
-                        TextField(
-                            "Custom Phone Name (e.g. Mukund's S23)",
-                            text: $appState.customPhoneName
-                        )
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.small)
-                        if !appState.customPhoneName.isEmpty {
-                            Button("Reset") {
-                                appState.customPhoneName = ""
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-                    }
-
-                    Divider()
-
-                    HStack {
-                        Button("View Event Log") {
-                            openEventsWindow()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Spacer()
-
-                        if appState.pairedDeviceName != nil || appState.isConnected {
-                            Button("Unpair Device") {
-                                appState.unpair()
-                            }
-                            .buttonStyle(.bordered)
-                            .tint(.red)
-                            .controlSize(.small)
-                        }
-                    }
-                }
-                .padding(16)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                Spacer()
             }
-            .padding(24)
+            .padding(14)
+            .frame(width: 220)
+            .background(Color.white.opacity(0.03))
+
+            Divider()
+
+            // Right Settings Detail Pane
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch selectedSettingsSection {
+                    case .myMac:
+                        myMacSettingsPane
+                    case .sync:
+                        syncSettingsPane
+                    case .notifications:
+                        notificationsSettingsPane
+                    case .files:
+                        filesSettingsPane
+                    case .menubar:
+                        menubarSettingsPane
+                    }
+                }
+                .padding(24)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear {
+            macNameDraft = appState.customMacName.isEmpty ? appState.displayMacName : appState.customMacName
+            portDraft = String(appState.preferredServerPort)
+        }
+    }
+
+    private func settingsNavRow(
+        section: SettingsSection,
+        icon: String,
+        title: String,
+        subtitle: String?
+    ) -> some View {
+        let isSelected = selectedSettingsSection == section
+        return Button {
+            selectedSettingsSection = section
+        } label: {
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.accentColor)
+                    .frame(width: 24, height: 24)
+                    .overlay(
+                        Image(systemName: icon)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                    )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(.white)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                isSelected ? Color.accentColor.opacity(0.32) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var myMacSettingsPane: some View {
+        let hostIP = appState.pairingHost ?? QRCodeGenerator.primaryWiFiIPv4() ?? "127.0.0.1"
+        return VStack(alignment: .leading, spacing: 18) {
+            Label("Device Name", systemImage: "iphone")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 16) {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 36))
+                    .foregroundStyle(.white.opacity(0.9))
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Rename your Mac", systemImage: "pencil")
+                        .font(.subheadline.weight(.medium))
+                    TextField("Mac Name", text: $macNameDraft)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+            Label("Connection Mode", systemImage: "antenna.radiowaves.left.and.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("Network (TLS 1.3 + Bonjour)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.accentColor, in: Capsule())
+                }
+                Text("Uses your local Wi-Fi network only with pinned TLS 1.3 and _ecosync._tcp discovery.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+            Label("Server Configuration", systemImage: "server.rack")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 12) {
+                HStack {
+                    Label("Network adapter", systemImage: "desktopcomputer")
+                    Spacer()
+                    Text("Auto (Wi-Fi)")
+                        .font(.caption)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                }
+                Divider()
+                HStack {
+                    Label("IP address", systemImage: "wifi")
+                    Spacer()
+                    Text(hostIP)
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Divider()
+                HStack {
+                    Label("Server port", systemImage: "network")
+                    Spacer()
+                    TextField("8765", text: $portDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+            HStack {
+                Spacer()
+                Button {
+                    appState.saveAndRestartServer(macName: macNameDraft, portText: portDraft)
+                } label: {
+                    Label("Save and Restart the Server", systemImage: "arrow.clockwise.circle")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+            }
+        }
+    }
+
+    private var syncSettingsPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Sync & Device")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Auto-Sync Mac Clipboard", isOn: $appState.autoSyncClipboard)
+                    .toggleStyle(.switch)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Phone Display Name")
+                        .font(.subheadline.weight(.medium))
+                    HStack(spacing: 8) {
+                        TextField("Custom Phone Name (e.g. Mukund's S23)", text: $appState.customPhoneName)
+                            .textFieldStyle(.roundedBorder)
+                        if !appState.customPhoneName.isEmpty {
+                            Button("Reset") { appState.customPhoneName = "" }
+                                .buttonStyle(.bordered)
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+            HStack {
+                Button("Pair Device…") {
+                    openPairWindow()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!appState.isListenerReady)
+
+                Spacer()
+
+                if appState.pairedDeviceName != nil || appState.isConnected {
+                    Button("Unpair Device") {
+                        appState.unpair()
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                }
+            }
+        }
+    }
+
+    private var notificationsSettingsPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Notifications & Alerts")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Mirror Phone Notifications & Calls", isOn: $appState.mirrorNotifications)
+                    .toggleStyle(.switch)
+                Divider()
+                HStack {
+                    Text("History Items (\(appState.notificationHistory.count))")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Clear History") {
+                        appState.clearHistory()
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(appState.notificationHistory.isEmpty)
+                }
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+        }
+    }
+
+    private var filesSettingsPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Quick Share & Files")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Button("Send File to Phone…") {
+                        appState.pickAndSendFile()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!appState.isConnected)
+
+                    Button("Open Downloads Folder") {
+                        if let url = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+                if let last = appState.lastReceivedFileName {
+                    Text("Last received: \(last)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+        }
+    }
+
+    private var menubarSettingsPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Menubar & Events")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Menu bar displays \(appState.displayPhoneName) and live phone battery percentage while connected.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Open Event Log Window") {
+                    openEventsWindow()
+                }
+                .buttonStyle(.bordered)
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
         }
     }
 }

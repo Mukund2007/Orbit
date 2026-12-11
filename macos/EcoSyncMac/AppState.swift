@@ -24,6 +24,29 @@ final class AppState {
         static let autoSyncClipboard = "ecosync.autoSyncClipboard"
         static let mirrorNotifications = "ecosync.mirrorNotifications"
         static let customPhoneName = "ecosync.customPhoneName"
+        static let customMacName = "ecosync.customMacName"
+        static let preferredPort = "ecosync.preferredPort"
+    }
+
+    var customMacName: String = UserDefaults.standard.string(forKey: DefaultsKey.customMacName) ?? "" {
+        didSet {
+            UserDefaults.standard.set(customMacName, forKey: DefaultsKey.customMacName)
+        }
+    }
+
+    var preferredServerPort: UInt16 = {
+        let saved = UserDefaults.standard.integer(forKey: DefaultsKey.preferredPort)
+        return (saved > 0 && saved <= 65535) ? UInt16(saved) : EcoSyncProtocol.preferredPort
+    }() {
+        didSet {
+            UserDefaults.standard.set(Int(preferredServerPort), forKey: DefaultsKey.preferredPort)
+        }
+    }
+
+    var displayMacName: String {
+        let trimmed = customMacName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
     }
 
     var customPhoneName: String = UserDefaults.standard.string(forKey: DefaultsKey.customPhoneName) ?? "" {
@@ -98,6 +121,9 @@ final class AppState {
             certFingerprint = bundle.fingerprint
 
             let store = PairingStore()
+            if !customMacName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                store.macDeviceName = displayMacName
+            }
             self.pairingStore = store
             self.pairedDeviceName = store.pairedDevice?.deviceName
 
@@ -123,11 +149,14 @@ final class AppState {
             notifBridge.isEnabled = mirrorNotifications
             self.notificationBridge = notifBridge
 
+            var serverConfig = EcoSyncServer.Configuration()
+            serverConfig.preferredPort = preferredServerPort
             let srv = EcoSyncServer(
                 identity: bundle.identity,
                 fingerprint: bundle.fingerprint,
                 pairingStore: store,
-                fileTransferManager: ftm
+                fileTransferManager: ftm,
+                config: serverConfig
             )
 
             systemCenter.onReply = { [weak notifBridge] notifId, replyText in
@@ -369,6 +398,22 @@ final class AppState {
                 self.sendCallAction(notifId: updated.notifId, action: nextAction)
             }
         }
+    }
+
+    func saveAndRestartServer(macName: String, portText: String) {
+        customMacName = macName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = UInt16(portText.trimmingCharacters(in: .whitespacesAndNewlines)), parsed > 0 {
+            preferredServerPort = parsed
+        }
+        stopBatteryRefreshTimer()
+        clipboardMonitor?.stop()
+        server?.stop()
+        server = nil
+        isConnected = false
+        connectedDeviceName = nil
+        boundPort = 0
+        startupError = nil
+        startServerIfNeeded()
     }
 
     func setPhoneVolume(_ value: Double) {
