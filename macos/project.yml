@@ -5,6 +5,10 @@ options:
     macOS: "14.0"
   xcodeVersion: "27.2"
 
+configFiles:
+  Debug: Local.xcconfig
+  Release: Local.xcconfig
+
 packages:
   SwiftCertificates:
     url: https://github.com/apple/swift-certificates.git
@@ -27,7 +31,6 @@ targets:
         SWIFT_VERSION: "5.0"
         ENABLE_APP_SANDBOX: YES
         CODE_SIGN_STYLE: Automatic
-        DEVELOPMENT_TEAM: L47B2TX5FK
         COMBINE_HIDPI_IMAGES: YES
     info:
       path: EcoSyncMac/Info.plist

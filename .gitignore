@@ -3,6 +3,8 @@ xcuserdata/
 DerivedData/
 *.xcuserstate
 *.xcworkspace/xcuserdata/
+macos/EcoSyncMac.xcodeproj/
+macos/Local.xcconfig
 
 # Android / Gradle
 build/

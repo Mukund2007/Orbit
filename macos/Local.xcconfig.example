@@ -1,0 +1,3 @@
+// Copy this file to macos/Local.xcconfig and set your Apple Developer Team ID.
+// Find your Team ID in Xcode -> Settings -> Accounts -> Manage Certificates.
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
