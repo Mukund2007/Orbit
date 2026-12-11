@@ -560,11 +560,12 @@ private fun StatusScreen(
 ) {
     val isConnected = snapshot.phase == ConnectionPhase.CONNECTED
     val scrollState = rememberScrollState()
+    var isDraggingControl by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(scrollState)
+            .verticalScroll(scrollState, enabled = !isDraggingControl)
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -602,16 +603,20 @@ private fun StatusScreen(
             }
         }
 
-        // Mac Sound & Brightness Controls
+        // Mac Sound & Brightness Controls (distinct non-scrolling cards)
         if (isConnected) {
-            MacDeviceControlsCard(
+            MacSoundCard(
                 macVolume = snapshot.macVolume ?: 0.5,
                 macMuted = snapshot.macMuted,
-                macBrightness = snapshot.macBrightness ?: 0.5,
-                error = snapshot.deviceControlError,
                 onVolumeChange = onSetMacVolume,
                 onMutedChange = onSetMacMuted,
+                onDraggingChange = { isDraggingControl = it },
+            )
+            MacBrightnessCard(
+                macBrightness = snapshot.macBrightness ?: 0.5,
+                error = snapshot.deviceControlError,
                 onBrightnessChange = onSetMacBrightness,
+                onDraggingChange = { isDraggingControl = it },
             )
         }
 
@@ -775,16 +780,80 @@ private fun StatusScreen(
 }
 
 @Composable
-private fun MacDeviceControlsCard(
+private fun MacSoundCard(
     macVolume: Double,
     macMuted: Boolean,
-    macBrightness: Double,
-    error: String?,
     onVolumeChange: (Double) -> Unit,
     onMutedChange: (Boolean) -> Unit,
-    onBrightnessChange: (Double) -> Unit,
+    onDraggingChange: (Boolean) -> Unit,
 ) {
     var volumeDraft by remember(macVolume) { mutableStateOf(macVolume.toFloat()) }
+
+    OutlinedCard(
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("Mac Sound", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("${(volumeDraft * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(
+                        onClick = {
+                            val next = (volumeDraft - 0.1f).coerceIn(0f, 1f)
+                            volumeDraft = next
+                            onVolumeChange(next.toDouble())
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("-") }
+                    FilledTonalButton(
+                        onClick = {
+                            val next = (volumeDraft + 0.1f).coerceIn(0f, 1f)
+                            volumeDraft = next
+                            onVolumeChange(next.toDouble())
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("+") }
+                    FilledTonalButton(
+                        onClick = { onMutedChange(!macMuted) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(if (macMuted) "Unmute" else "Mute", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            Slider(
+                value = volumeDraft,
+                onValueChange = {
+                    onDraggingChange(true)
+                    volumeDraft = it
+                },
+                onValueChangeFinished = {
+                    onDraggingChange(false)
+                    onVolumeChange(volumeDraft.toDouble())
+                },
+                valueRange = 0f..1f,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MacBrightnessCard(
+    macBrightness: Double,
+    error: String?,
+    onBrightnessChange: (Double) -> Unit,
+    onDraggingChange: (Boolean) -> Unit,
+) {
     var brightnessDraft by remember(macBrightness) { mutableStateOf(macBrightness.toFloat()) }
 
     OutlinedCard(
@@ -797,48 +866,43 @@ private fun MacDeviceControlsCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "Mac Sound & Brightness",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                FilledTonalButton(
-                    onClick = { onMutedChange(!macMuted) },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    Text(if (macMuted) "Unmute" else "Mute", style = MaterialTheme.typography.labelMedium)
+                Column {
+                    Text("Mac Display Brightness", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text("${(brightnessDraft * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Sound Volume", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("${(volumeDraft * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
-            }
-            Slider(
-                value = volumeDraft,
-                onValueChange = { volumeDraft = it },
-                onValueChangeFinished = { onVolumeChange(volumeDraft.toDouble()) },
-                valueRange = 0f..1f,
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Display Brightness", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("${(brightnessDraft * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(
+                        onClick = {
+                            val next = (brightnessDraft - 0.1f).coerceIn(0f, 1f)
+                            brightnessDraft = next
+                            onBrightnessChange(next.toDouble())
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("-") }
+                    FilledTonalButton(
+                        onClick = {
+                            val next = (brightnessDraft + 0.1f).coerceIn(0f, 1f)
+                            brightnessDraft = next
+                            onBrightnessChange(next.toDouble())
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) { Text("+") }
+                }
             }
             Slider(
                 value = brightnessDraft,
-                onValueChange = { brightnessDraft = it },
-                onValueChangeFinished = { onBrightnessChange(brightnessDraft.toDouble()) },
+                onValueChange = {
+                    onDraggingChange(true)
+                    brightnessDraft = it
+                },
+                onValueChangeFinished = {
+                    onDraggingChange(false)
+                    onBrightnessChange(brightnessDraft.toDouble())
+                },
                 valueRange = 0f..1f,
             )
-
             if (!error.isNullOrBlank()) {
                 Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
@@ -936,23 +1000,6 @@ private fun StatusHeroCard(snapshot: ServiceStatusSnapshot) {
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                         )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (snapshot.phase == ConnectionPhase.CONNECTED && snapshot.macBatteryPercent != null) {
-                        val chargingTag = if (snapshot.macIsCharging) " ⚡" else ""
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                            shape = CircleShape,
-                        ) {
-                            Text(
-                                "Mac ${snapshot.macBatteryPercent}%$chargingTag",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
                     }
                 }
 

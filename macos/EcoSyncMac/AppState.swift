@@ -20,11 +20,20 @@ final class AppState {
     var isPairWindowOpen: Bool = false
     var recentEvents: [EcoSyncLogEntry] = []
 
-    var autoSyncClipboard: Bool = false {
-        didSet { clipboardMonitor?.isEnabled = autoSyncClipboard }
+    private enum DefaultsKey {
+        static let autoSyncClipboard = "ecosync.autoSyncClipboard"
+        static let mirrorNotifications = "ecosync.mirrorNotifications"
     }
-    var mirrorNotifications: Bool = false {
+
+    var autoSyncClipboard: Bool = UserDefaults.standard.bool(forKey: DefaultsKey.autoSyncClipboard) {
         didSet {
+            UserDefaults.standard.set(autoSyncClipboard, forKey: DefaultsKey.autoSyncClipboard)
+            clipboardMonitor?.isEnabled = autoSyncClipboard
+        }
+    }
+    var mirrorNotifications: Bool = UserDefaults.standard.bool(forKey: DefaultsKey.mirrorNotifications) {
+        didSet {
+            UserDefaults.standard.set(mirrorNotifications, forKey: DefaultsKey.mirrorNotifications)
             notificationBridge?.isEnabled = mirrorNotifications
             if mirrorNotifications {
                 notificationBridge?.requestPermission()

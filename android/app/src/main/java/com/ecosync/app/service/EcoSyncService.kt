@@ -191,6 +191,13 @@ class EcoSyncService : Service() {
         nsdDiscovery = NsdDiscovery(applicationContext)
         clipboardHelper = ClipboardSyncHelper(store.getOrCreateAndroidDeviceId())
         deviceControlManager = DeviceControlManager(applicationContext)
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedAutoSyncClip = prefs.getBoolean(KEY_AUTO_SYNC_CLIPBOARD, false)
+        val savedMirrorNotif = prefs.getBoolean(KEY_MIRROR_NOTIFICATIONS, false)
+        updateStatus(
+            autoSyncClipboard = savedAutoSyncClip,
+            mirrorNotifications = savedMirrorNotif,
+        )
         fileTransferManager = AndroidFileTransferManager(
             context = applicationContext,
             onProgress = { progress ->
@@ -349,12 +356,20 @@ class EcoSyncService : Service() {
     }
 
     fun setAutoSyncClipboard(enabled: Boolean) {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_SYNC_CLIPBOARD, enabled)
+            .apply()
         updateStatus(autoSyncClipboard = enabled)
     }
 
     fun isNotificationMirroringEnabled(): Boolean = _status.value.mirrorNotifications
 
     fun setMirrorNotifications(enabled: Boolean) {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_MIRROR_NOTIFICATIONS, enabled)
+            .apply()
         updateStatus(mirrorNotifications = enabled)
     }
 
@@ -586,7 +601,6 @@ class EcoSyncService : Service() {
                     }
                     backoffAttempt = 0
                     acquireWifiLock()
-                    updateNotification("Connected to ${pairOk.deviceName}")
                     updateStatus(
                         phase = ConnectionPhase.CONNECTED,
                         detail = "Connected to ${pairOk.deviceName}",
@@ -594,6 +608,7 @@ class EcoSyncService : Service() {
                         backoffAttempt = 0,
                         deviceControlError = null,
                     )
+                    updateConnectedNotification()
                     val initialState = deviceControlManager.currentState()
                     lastSentDeviceState = initialState
                     webSocket.send(EnvelopeBuilder.buildDeviceState(initialState))
@@ -721,6 +736,9 @@ class EcoSyncService : Service() {
                         macBatteryPercent = state.batteryPercent ?: _status.value.macBatteryPercent,
                         macIsCharging = state.isCharging ?: _status.value.macIsCharging,
                     )
+                    if (_status.value.phase == ConnectionPhase.CONNECTED) {
+                        updateConnectedNotification()
+                    }
                 }
 
                 "device_control" -> {
@@ -1023,6 +1041,16 @@ class EcoSyncService : Service() {
         }
     }
 
+    private fun updateConnectedNotification() {
+        val snap = _status.value
+        val macName = snap.pairedMacName ?: "Mac"
+        val batteryText = snap.macBatteryPercent?.let { pct ->
+            val charging = if (snap.macIsCharging) " ⚡" else ""
+            " · Mac $pct%$charging"
+        }.orEmpty()
+        updateNotification("Connected to $macName$batteryText")
+    }
+
     private fun updateNotification(text: String) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(NOTIFICATION_ID, buildNotification(text))
@@ -1059,5 +1087,8 @@ class EcoSyncService : Service() {
         const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
         private const val CHANNEL_ID = "ecosync_connection"
         private const val NOTIFICATION_ID = 1001
+        private const val PREFS_NAME = "ecosync_prefs"
+        private const val KEY_AUTO_SYNC_CLIPBOARD = "auto_sync_clipboard"
+        private const val KEY_MIRROR_NOTIFICATIONS = "mirror_notifications"
     }
 }
