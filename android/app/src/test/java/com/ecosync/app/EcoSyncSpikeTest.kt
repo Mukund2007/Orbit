@@ -383,12 +383,16 @@ class EcoSyncSpikeTest {
             timestampMs = 1_700_000_000L,
             canReply = true,
             replyLabel = "Reply",
-            isCall = false,
+            isCall = true,
+            callState = "active",
+            callConnectedAtMs = 1_700_000_005_000L,
         )
         val postHeader = EnvelopeHeader.parse(EnvelopeBuilder.buildNotifPost(post))
         assertEquals("notif_post", postHeader.type)
         assertEquals("com.whatsapp", postHeader.payload.getString("packageName"))
         assertTrue(postHeader.payload.getBoolean("canReply"))
+        assertEquals("active", postHeader.payload.getString("callState"))
+        assertEquals(1_700_000_005_000L, postHeader.payload.getLong("callConnectedAtMs"))
 
         val replyPayload = NotifReplyPayload.fromJson(
             org.json.JSONObject().put("notifId", "n-123").put("replyText", "On my way"),

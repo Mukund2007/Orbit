@@ -130,6 +130,7 @@ private fun EcoSyncAppScreen(
     var hasNotifPerm by remember { mutableStateOf(checkNotifPermission(activity)) }
     var hasNotifAccess by remember { mutableStateOf(checkNotificationListenerEnabled(activity)) }
     var hasAnswerCallPerm by remember { mutableStateOf(checkAnswerCallPermission(activity)) }
+    var hasContactsPerm by remember { mutableStateOf(checkContactsPermission(activity)) }
     var isBatteryExempt by remember { mutableStateOf(checkBatteryExemption(activity)) }
     var qrError by remember { mutableStateOf<String?>(null) }
 
@@ -151,9 +152,10 @@ private fun EcoSyncAppScreen(
     }
 
     val callPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasAnswerCallPerm = granted
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { results ->
+        hasAnswerCallPerm = results[Manifest.permission.ANSWER_PHONE_CALLS] ?: checkAnswerCallPermission(activity)
+        hasContactsPerm = results[Manifest.permission.READ_CONTACTS] ?: checkContactsPermission(activity)
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
@@ -172,6 +174,7 @@ private fun EcoSyncAppScreen(
                 hasNotifPerm = checkNotifPermission(activity)
                 hasNotifAccess = checkNotificationListenerEnabled(activity)
                 hasAnswerCallPerm = checkAnswerCallPermission(activity)
+                hasContactsPerm = checkContactsPermission(activity)
                 isBatteryExempt = checkBatteryExemption(activity)
                 if (hasLocalNetPerm && snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
                     service?.onPermissionGranted()
@@ -284,11 +287,19 @@ private fun EcoSyncAppScreen(
                         hasLocalNetPerm = hasLocalNetPerm,
                         hasNotifAccess = hasNotifAccess,
                         hasAnswerCallPerm = hasAnswerCallPerm,
+                        hasContactsPerm = hasContactsPerm,
                         isBatteryExempt = isBatteryExempt,
                         onGrantPermission = { showLocalNetRationale = true },
                         onOpenAppSettings = { openAppSettings(activity) },
                         onOpenNotifListenerSettings = { openNotificationListenerSettings(activity) },
-                        onRequestAnswerCallPerm = { callPermLauncher.launch(Manifest.permission.ANSWER_PHONE_CALLS) },
+                        onRequestAnswerCallPerm = {
+                            callPermLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ANSWER_PHONE_CALLS,
+                                    Manifest.permission.READ_CONTACTS,
+                                ),
+                            )
+                        },
                         onRequestBatteryExemption = { openBatteryOptimizationSettings(activity) },
                         onSendClipboard = { service?.sendCurrentClipboard() },
                         onSendFile = { filePickerLauncher.launch(arrayOf("*/*")) },
@@ -395,6 +406,7 @@ private fun StatusScreen(
     hasLocalNetPerm: Boolean,
     hasNotifAccess: Boolean,
     hasAnswerCallPerm: Boolean,
+    hasContactsPerm: Boolean,
     isBatteryExempt: Boolean,
     onGrantPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -489,9 +501,9 @@ private fun StatusScreen(
             }
         }
 
-        if (!hasAnswerCallPerm) {
+        if (!hasAnswerCallPerm || !hasContactsPerm) {
             OutlinedButton(onClick = onRequestAnswerCallPerm) {
-                Text("Allow Call Answer Fallback (Optional)")
+                Text("Allow Call Answer & Contact Names")
             }
         }
 
@@ -630,6 +642,13 @@ private fun checkAnswerCallPermission(context: Context): Boolean {
     return ContextCompat.checkSelfPermission(
         context,
         Manifest.permission.ANSWER_PHONE_CALLS,
+    ) == PackageManager.PERMISSION_GRANTED
+}
+
+private fun checkContactsPermission(context: Context): Boolean {
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.READ_CONTACTS,
     ) == PackageManager.PERMISSION_GRANTED
 }
 

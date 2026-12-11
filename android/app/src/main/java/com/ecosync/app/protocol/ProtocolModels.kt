@@ -160,6 +160,8 @@ data class NotifPostPayload(
     val canReply: Boolean,
     val replyLabel: String?,
     val isCall: Boolean,
+    val callState: String? = null,
+    val callConnectedAtMs: Long? = null,
 )
 
 data class NotifDismissPayload(
@@ -369,6 +371,8 @@ object EnvelopeBuilder {
             put("canReply", notif.canReply)
             if (notif.replyLabel != null) put("replyLabel", notif.replyLabel)
             put("isCall", notif.isCall)
+            if (notif.callState != null) put("callState", notif.callState)
+            if (notif.callConnectedAtMs != null) put("callConnectedAtMs", notif.callConnectedAtMs)
         }
         return wrap("notif_post", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }
