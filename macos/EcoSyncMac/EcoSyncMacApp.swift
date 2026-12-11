@@ -3,6 +3,9 @@ import Network
 
 @main
 struct EcoSyncMacApp: App {
+    @State private var appState = AppState()
+    @Environment(\.openWindow) private var openWindow
+
     init() {
         if CommandLine.arguments.contains("--lan-test") {
             Task {
@@ -12,15 +15,35 @@ struct EcoSyncMacApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("EcoSync", systemImage: "iphone.and.arrow.forward") {
-            Text("EcoSync — Stage A")
-                .font(.headline)
-            Divider()
-            Button("Quit EcoSync") {
-                NSApplication.shared.terminate(nil)
+        MenuBarExtra {
+            MenuBarContentView(appState: appState, openPairWindow: {
+                NSApplication.shared.activate(ignoringOtherApps: true)
+                openWindow(id: "pair")
+            }, openEventsWindow: {
+                NSApplication.shared.activate(ignoringOtherApps: true)
+                openWindow(id: "events")
+            })
+            .task {
+                if !CommandLine.arguments.contains("--lan-test") {
+                    appState.startServerIfNeeded()
+                }
             }
-            .keyboardShortcut("q")
+        } label: {
+            Label(
+                "EcoSync",
+                systemImage: appState.isConnected ? "iphone.and.arrow.forward" : "iphone.slash"
+            )
         }
+
+        Window("Pair Android Device", id: "pair") {
+            PairingWindowView(appState: appState)
+        }
+        .windowResizability(.contentSize)
+
+        Window("EcoSync Events (Last 50)", id: "events") {
+            EventsWindowView(appState: appState)
+        }
+        .defaultSize(width: 560, height: 360)
     }
 
     private static func runLanTest() async {
@@ -48,8 +71,8 @@ struct EcoSyncMacApp: App {
 
             EcoSyncLogger.log("LAN", "NWListener bound to all interfaces (*:\(server.boundPort))")
             EcoSyncLogger.log("LAN", "Bonjour service: \(EcoSyncProtocol.bonjourServiceType) name=\(store.macDeviceName) txt={deviceId=\(store.macDeviceId), v=\(EcoSyncProtocol.version)}")
-            for iface in activeIPv4Interfaces() {
-                EcoSyncLogger.log("LAN", "Interface \(iface.name) IPv4=\(iface.ip) Port=\(server.boundPort) URL=https://\(iface.ip):\(server.boundPort)")
+            if let ip = QRCodeGenerator.primaryWiFiIPv4() {
+                EcoSyncLogger.log("LAN", "Primary IPv4=\(ip) Port=\(server.boundPort) URL=https://\(ip):\(server.boundPort)")
             }
             EcoSyncLogger.log("LAN", "Waiting for inbound connections...")
             _ = server
@@ -61,31 +84,63 @@ struct EcoSyncMacApp: App {
             exit(1)
         }
     }
+}
 
-    private struct InterfaceIP {
-        let name: String
-        let ip: String
-    }
+private struct MenuBarContentView: View {
+    @Bindable var appState: AppState
+    let openPairWindow: () -> Void
+    let openEventsWindow: () -> Void
 
-    private static func activeIPv4Interfaces() -> [InterfaceIP] {
-        var result: [InterfaceIP] = []
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return result }
-        defer { freeifaddrs(ifaddr) }
-
-        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
-        while let current = ptr {
-            let flags = Int32(current.pointee.ifa_flags)
-            if (flags & IFF_UP) != 0 && (flags & IFF_LOOPBACK) == 0,
-               let addr = current.pointee.ifa_addr,
-               addr.pointee.sa_family == UInt8(AF_INET) {
-                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
-                    result.append(InterfaceIP(name: String(cString: current.pointee.ifa_name), ip: String(cString: hostname)))
-                }
+    var body: some View {
+        if let err = appState.startupError {
+            Text("Error: \(err)")
+        } else {
+            Text(appState.isConnected ? "Status: Connected" : "Status: Disconnected")
+            if let name = appState.connectedDeviceName ?? appState.pairedDeviceName {
+                Text("Device: \(name)")
+            } else {
+                Text("Device: None paired")
             }
-            ptr = current.pointee.ifa_next
+            if appState.boundPort > 0 {
+                Text("Port: \(appState.boundPort)")
+            }
         }
-        return result.sorted { $0.name < $1.name }
+
+        Divider()
+
+        Button("Pair Device…") {
+            openPairWindow()
+        }
+
+        Button("Unpair") {
+            appState.unpair()
+        }
+        .disabled(appState.pairedDeviceName == nil && !appState.isConnected)
+
+        Divider()
+
+        Button("Recent Events (\(appState.recentEvents.count))…") {
+            openEventsWindow()
+        }
+
+        Divider()
+
+        Button("Quit EcoSync") {
+            NSApplication.shared.terminate(nil)
+        }
+        .keyboardShortcut("q")
+    }
+}
+
+private struct EventsWindowView: View {
+    @Bindable var appState: AppState
+
+    var body: some View {
+        List(appState.recentEvents.reversed()) { entry in
+            Text(entry.formatted)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+        }
+        .frame(minWidth: 520, minHeight: 320)
     }
 }

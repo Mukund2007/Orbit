@@ -2,6 +2,7 @@ import XCTest
 import Network
 import Security
 import CryptoKit
+import CoreImage
 @testable import EcoSyncMac
 
 private final class InMemoryCredentialStorage: CredentialStorage, @unchecked Sendable {
@@ -387,6 +388,37 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertTrue(PairingStore.constantTimeEqual(hash, hash))
         XCTAssertFalse(PairingStore.constantTimeEqual(hash, PairingStore.sha256Hex("secret-2")))
         XCTAssertFalse(PairingStore.constantTimeEqual("abc", "abcd"))
+    }
+
+    func testQRCodeRoundTripWithCoreImageDetector() throws {
+        let expected = PairingQRPayload(
+            v: EcoSyncProtocol.version,
+            deviceId: "mac-test-uuid",
+            deviceName: "Test MacBook",
+            host: "10.0.0.42",
+            port: 8765,
+            certFingerprint: certBundle.fingerprint,
+            pairToken: PairingStore.randomHex(byteCount: 32)
+        )
+        let json = try QRCodeGenerator.encodePayload(expected)
+        let ciImage = try XCTUnwrap(QRCodeGenerator.generateCIImage(from: json, scale: 10.0))
+
+        let detector = try XCTUnwrap(CIDetector(
+            ofType: CIDetectorTypeQRCode,
+            context: nil,
+            options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]
+        ))
+        let features = detector.features(in: ciImage).compactMap { $0 as? CIQRCodeFeature }
+        let decodedString = try XCTUnwrap(features.first?.messageString)
+        let decoded = try JSONDecoder().decode(PairingQRPayload.self, from: Data(decodedString.utf8))
+
+        XCTAssertEqual(decoded.v, expected.v)
+        XCTAssertEqual(decoded.deviceId, expected.deviceId)
+        XCTAssertEqual(decoded.deviceName, expected.deviceName)
+        XCTAssertEqual(decoded.host, expected.host)
+        XCTAssertEqual(decoded.port, expected.port)
+        XCTAssertEqual(decoded.certFingerprint, expected.certFingerprint)
+        XCTAssertEqual(decoded.pairToken, expected.pairToken)
     }
 }
 
