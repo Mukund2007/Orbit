@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.IBinder
 import android.os.PowerManager
 import android.provider.Settings
@@ -168,6 +169,7 @@ private fun EcoSyncAppScreen(
     var hasAnswerCallPerm by remember { mutableStateOf(checkAnswerCallPermission(activity)) }
     var hasPhoneStatePerm by remember { mutableStateOf(checkPhoneStatePermission(activity)) }
     var hasContactsPerm by remember { mutableStateOf(checkContactsPermission(activity)) }
+    var hasWallpaperAccess by remember { mutableStateOf(checkWallpaperAccess()) }
     var isBatteryExempt by remember { mutableStateOf(checkBatteryExemption(activity)) }
     var qrError by remember { mutableStateOf<String?>(null) }
 
@@ -207,6 +209,14 @@ private fun EcoSyncAppScreen(
         }
     }
 
+    val wallpaperPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            service?.setCustomWallpaperUri(uri)
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, service) {
         val observer = LifecycleEventObserver { _, event ->
@@ -217,6 +227,11 @@ private fun EcoSyncAppScreen(
                 hasAnswerCallPerm = checkAnswerCallPermission(activity)
                 hasPhoneStatePerm = checkPhoneStatePermission(activity)
                 hasContactsPerm = checkContactsPermission(activity)
+                val nowHasWallpaper = checkWallpaperAccess()
+                if (nowHasWallpaper && !hasWallpaperAccess) {
+                    service?.syncWallpaperNow()
+                }
+                hasWallpaperAccess = nowHasWallpaper
                 isBatteryExempt = checkBatteryExemption(activity)
                 if (hasLocalNetPerm && snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
                     service?.onPermissionGranted()
@@ -341,6 +356,7 @@ private fun EcoSyncAppScreen(
                         hasAnswerCallPerm = hasAnswerCallPerm,
                         hasPhoneStatePerm = hasPhoneStatePerm,
                         hasContactsPerm = hasContactsPerm,
+                        hasWallpaperAccess = hasWallpaperAccess,
                         isBatteryExempt = isBatteryExempt,
                         onGrantPermission = { showLocalNetRationale = true },
                         onOpenAppSettings = { openAppSettings(activity) },
@@ -354,6 +370,8 @@ private fun EcoSyncAppScreen(
                                 ),
                             )
                         },
+                        onRequestWallpaperAccess = { openAllFilesAccessSettings(activity) },
+                        onPickWallpaper = { wallpaperPickerLauncher.launch(arrayOf("image/*")) },
                         onRequestBatteryExemption = { openBatteryOptimizationSettings(activity) },
                         onSendClipboard = { service?.sendCurrentClipboard() },
                         onSendFile = { filePickerLauncher.launch(arrayOf("*/*")) },
@@ -542,11 +560,14 @@ private fun StatusScreen(
     hasAnswerCallPerm: Boolean,
     hasPhoneStatePerm: Boolean,
     hasContactsPerm: Boolean,
+    hasWallpaperAccess: Boolean,
     isBatteryExempt: Boolean,
     onGrantPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenNotifListenerSettings: () -> Unit,
     onRequestAnswerCallPerm: () -> Unit,
+    onRequestWallpaperAccess: () -> Unit,
+    onPickWallpaper: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onSendClipboard: () -> Unit,
     onSendFile: () -> Unit,
@@ -687,7 +708,7 @@ private fun StatusScreen(
         }
 
         // Attention / Permissions Card (only visible if something needs action)
-        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || !hasNotifAccess || !isBatteryExempt || !hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm) {
+        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || !hasNotifAccess || !isBatteryExempt || !hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm || !hasWallpaperAccess) {
             OutlinedCard(
                 shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -733,6 +754,22 @@ private fun StatusScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text("Allow Call Controls & Contact Names")
+                        }
+                    }
+
+                    if (!hasWallpaperAccess) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onRequestWallpaperAccess,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Sync Phone Wallpaper", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            FilledTonalButton(
+                                onClick = onPickWallpaper,
+                            ) {
+                                Text("Pick Image")
+                            }
                         }
                     }
 
@@ -1209,6 +1246,28 @@ private fun checkContactsPermission(context: Context): Boolean {
         context,
         Manifest.permission.READ_CONTACTS,
     ) == PackageManager.PERMISSION_GRANTED
+}
+
+private fun checkWallpaperAccess(): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        Environment.isExternalStorageManager()
+    } else {
+        true
+    }
+}
+
+private fun openAllFilesAccessSettings(activity: ComponentActivity) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.parse("package:${activity.packageName}"),
+        )
+        try {
+            activity.startActivity(intent)
+        } catch (_: Exception) {
+            activity.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+    }
 }
 
 private fun openNotificationListenerSettings(activity: ComponentActivity) {

@@ -32,6 +32,7 @@ enum MessageType: String, Codable {
     case deviceState = "device_state"
     case deviceControl = "device_control"
     case deviceControlResult = "device_control_result"
+    case wallpaperSync = "wallpaper_sync"
 }
 
 struct EnvelopeHeader: Decodable {
@@ -253,6 +254,11 @@ struct DeviceControlResultPayload: Codable, Equatable {
     let target: String
     let ok: Bool
     let error: String?
+}
+
+struct WallpaperSyncPayload: Codable, Equatable {
+    let imageBase64: String
+    let sha256: String
 }
 
 enum BinaryChunkCodec {

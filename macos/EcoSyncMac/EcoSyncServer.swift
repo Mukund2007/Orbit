@@ -47,6 +47,7 @@ final class EcoSyncServer: @unchecked Sendable {
     var onDeviceState: ((DeviceStatePayload) -> Void)?
     var onDeviceControl: ((DeviceControlPayload) -> Void)?
     var onDeviceControlResult: ((DeviceControlResultPayload) -> Void)?
+    var onWallpaperSync: ((WallpaperSyncPayload) -> Void)?
 
     init(
         identity: SecIdentity,
@@ -420,6 +421,9 @@ final class EcoSyncServer: @unchecked Sendable {
             onDeviceControlResult: { [weak self] payload in
                 self?.onDeviceControlResult?(payload)
             },
+            onWallpaperSync: { [weak self] payload in
+                self?.onWallpaperSync?(payload)
+            },
             onClosed: { [weak self] sessionId, wasAuth in
                 self?.activeConnections.removeValue(forKey: sessionId)
                 if wasAuth {
@@ -454,6 +458,7 @@ private final class ClientSession {
     private let onDeviceState: (DeviceStatePayload) -> Void
     private let onDeviceControl: (DeviceControlPayload) -> Void
     private let onDeviceControlResult: (DeviceControlResultPayload) -> Void
+    private let onWallpaperSync: (WallpaperSyncPayload) -> Void
     private let onClosed: (ObjectIdentifier, Bool) -> Void
 
     private var idleTimer: DispatchSourceTimer?
@@ -479,6 +484,7 @@ private final class ClientSession {
         onDeviceState: @escaping (DeviceStatePayload) -> Void,
         onDeviceControl: @escaping (DeviceControlPayload) -> Void,
         onDeviceControlResult: @escaping (DeviceControlResultPayload) -> Void,
+        onWallpaperSync: @escaping (WallpaperSyncPayload) -> Void,
         onClosed: @escaping (ObjectIdentifier, Bool) -> Void
     ) {
         self.connection = connection
@@ -499,6 +505,7 @@ private final class ClientSession {
         self.onDeviceState = onDeviceState
         self.onDeviceControl = onDeviceControl
         self.onDeviceControlResult = onDeviceControlResult
+        self.onWallpaperSync = onWallpaperSync
         self.onClosed = onClosed
     }
 
@@ -778,6 +785,12 @@ private final class ClientSession {
             guard isAuthenticated else { return }
             if let env = try? decoder.decode(Envelope<DeviceControlResultPayload>.self, from: data) {
                 onDeviceControlResult(env.payload)
+            }
+
+        case .wallpaperSync:
+            guard isAuthenticated else { return }
+            if let env = try? decoder.decode(Envelope<WallpaperSyncPayload>.self, from: data) {
+                onWallpaperSync(env.payload)
             }
 
         case .pairOk, .pong, .error, .notifReply, .callAction:

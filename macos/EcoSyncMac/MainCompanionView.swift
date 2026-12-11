@@ -15,6 +15,8 @@ struct MainCompanionView: View {
     @State private var showSidebar: Bool = true
     @State private var selectedTab: CompanionTab = .notifications
     @State private var showHistoryInNotifTab: Bool = false
+    @State private var showConnectionPopover: Bool = false
+    @State private var showSoundPopover: Bool = false
     @State private var isDropTargeted: Bool = false
 
     var body: some View {
@@ -70,64 +72,71 @@ struct MainCompanionView: View {
 
     private var phonePreviewCard: some View {
         ZStack {
-            // Scenic alpine-inspired layered gradient wallpaper
-            LinearGradient(
-                colors: [
-                    Color(red: 0.23, green: 0.30, blue: 0.36),
-                    Color(red: 0.18, green: 0.27, blue: 0.25),
-                    Color(red: 0.28, green: 0.38, blue: 0.16),
-                    Color(red: 0.10, green: 0.19, blue: 0.09),
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            // Subtle atmospheric mountain ridge silhouettes
-            GeometryReader { geo in
-                Path { p in
-                    let w = geo.size.width
-                    let h = geo.size.height
-                    p.move(to: CGPoint(x: 0, y: h * 0.44))
-                    p.addLine(to: CGPoint(x: w * 0.28, y: h * 0.24))
-                    p.addLine(to: CGPoint(x: w * 0.56, y: h * 0.38))
-                    p.addLine(to: CGPoint(x: w * 0.84, y: h * 0.18))
-                    p.addLine(to: CGPoint(x: w, y: h * 0.30))
-                    p.addLine(to: CGPoint(x: w, y: h))
-                    p.addLine(to: CGPoint(x: 0, y: h))
-                    p.closeSubpath()
-                }
-                .fill(Color.black.opacity(0.24))
-
-                Path { p in
-                    let w = geo.size.width
-                    let h = geo.size.height
-                    p.move(to: CGPoint(x: 0, y: h * 0.64))
-                    p.addQuadCurve(
-                        to: CGPoint(x: w, y: h * 0.56),
-                        control: CGPoint(x: w * 0.45, y: h * 0.48)
+            if let wallpaper = appState.phoneWallpaperImage {
+                Image(nsImage: wallpaper)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .overlay(
+                        LinearGradient(
+                            colors: [Color.black.opacity(0.28), Color.clear, Color.black.opacity(0.34)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                    p.addLine(to: CGPoint(x: w, y: h))
-                    p.addLine(to: CGPoint(x: 0, y: h))
-                    p.closeSubpath()
+            } else {
+                // Scenic alpine-inspired fallback wallpaper until phone syncs its real wallpaper
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.23, green: 0.30, blue: 0.36),
+                        Color(red: 0.18, green: 0.27, blue: 0.25),
+                        Color(red: 0.28, green: 0.38, blue: 0.16),
+                        Color(red: 0.10, green: 0.19, blue: 0.09),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                GeometryReader { geo in
+                    Path { p in
+                        let w = geo.size.width
+                        let h = geo.size.height
+                        p.move(to: CGPoint(x: 0, y: h * 0.44))
+                        p.addLine(to: CGPoint(x: w * 0.28, y: h * 0.24))
+                        p.addLine(to: CGPoint(x: w * 0.56, y: h * 0.38))
+                        p.addLine(to: CGPoint(x: w * 0.84, y: h * 0.18))
+                        p.addLine(to: CGPoint(x: w, y: h * 0.30))
+                        p.addLine(to: CGPoint(x: w, y: h))
+                        p.addLine(to: CGPoint(x: 0, y: h))
+                        p.closeSubpath()
+                    }
+                    .fill(Color.black.opacity(0.24))
                 }
-                .fill(Color(red: 0.16, green: 0.26, blue: 0.10).opacity(0.42))
             }
 
             VStack(spacing: 0) {
-                // Top Glass Status Pill (Wi-Fi + File/Drop)
-                HStack(spacing: 10) {
-                    Image(systemName: appState.isConnected ? "wifi" : "wifi.slash")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(appState.isConnected ? .white : .white.opacity(0.5))
-                    Image(systemName: appState.transferProgress != nil ? "arrow.down.doc.fill" : "tray.and.arrow.down")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(appState.transferProgress != nil ? .green : .white.opacity(0.9))
+                // Top Glass Status Pill (clickable -> Connection Info Popover)
+                Button {
+                    showConnectionPopover.toggle()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: appState.isConnected ? "wifi" : "wifi.slash")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(appState.isConnected ? .white : .white.opacity(0.5))
+                        Image(systemName: appState.transferProgress != nil ? "arrow.down.doc.fill" : "tray.and.arrow.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(appState.transferProgress != nil ? .green : .white.opacity(0.9))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
+                .buttonStyle(.plain)
                 .padding(.top, 14)
+                .popover(isPresented: $showConnectionPopover, arrowEdge: .bottom) {
+                    connectionPopoverView
+                }
 
                 Spacer()
 
@@ -230,7 +239,7 @@ struct MainCompanionView: View {
                     .background(Color.white.opacity(0.10), in: Capsule())
 
                     Button {
-                        selectedTab = .controls
+                        showSoundPopover.toggle()
                     } label: {
                         Image(systemName: appState.phoneMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .font(.system(size: 13, weight: .semibold))
@@ -240,6 +249,9 @@ struct MainCompanionView: View {
                     }
                     .buttonStyle(.plain)
                     .help("Phone Sound Controls")
+                    .popover(isPresented: $showSoundPopover, arrowEdge: .bottom) {
+                        soundPopoverView
+                    }
                 }
                 .padding(5)
                 .background(.ultraThinMaterial, in: Capsule())
@@ -253,6 +265,125 @@ struct MainCompanionView: View {
                 .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+    }
+
+    private var soundPopoverView: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    appState.setPhoneMuted(!appState.phoneMuted)
+                } label: {
+                    Image(systemName: appState.phoneMuted ? "speaker.slash.fill" : "speaker.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(appState.phoneMuted ? .red : .primary)
+                }
+                .buttonStyle(.plain)
+
+                Slider(
+                    value: Binding(
+                        get: { appState.phoneVolume },
+                        set: { appState.setPhoneVolume($0) }
+                    ),
+                    in: 0.0...1.0
+                )
+                .frame(width: 170)
+                .disabled(!appState.isConnected)
+
+                Image(systemName: "speaker.wave.2.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+            }
+
+            Picker(
+                "",
+                selection: Binding(
+                    get: { appState.phoneRingerMode },
+                    set: { appState.setPhoneRingerMode($0) }
+                )
+            ) {
+                Text("Normal").tag("normal")
+                Text("Vibrate").tag("vibrate")
+                Text("Silent").tag("silent")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(!appState.isConnected)
+        }
+        .padding(14)
+        .frame(width: 260)
+    }
+
+    private var connectionPopoverView: some View {
+        let hostIP = appState.pairingHost ?? QRCodeGenerator.primaryWiFiIPv4() ?? "127.0.0.1"
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Device", systemImage: "iphone")
+                    .font(.subheadline)
+                Spacer()
+                Text(appState.connectedDeviceName ?? appState.pairedDeviceName ?? "Not Paired")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                Label("IP Address", systemImage: "wifi")
+                    .font(.subheadline)
+                Spacer()
+                Text("\(hostIP):\(String(appState.boundPort))")
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor, in: Capsule())
+            }
+
+            HStack {
+                Label("Clipboard Sync", systemImage: "doc.on.clipboard")
+                    .font(.subheadline)
+                Spacer()
+                Toggle("", isOn: $appState.autoSyncClipboard)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            }
+
+            HStack {
+                Label("Notifications", systemImage: "bell")
+                    .font(.subheadline)
+                Spacer()
+                Toggle("", isOn: $appState.mirrorNotifications)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Button {
+                    showConnectionPopover = false
+                    openPairWindow()
+                } label: {
+                    Label("Pair Device", systemImage: "qrcode")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!appState.isListenerReady)
+
+                if appState.pairedDeviceName != nil || appState.isConnected {
+                    Button {
+                        showConnectionPopover = false
+                        appState.unpair()
+                    } label: {
+                        Label("Unpair", systemImage: "iphone.slash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.blue)
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 290)
     }
 
     private func glassIconButton(

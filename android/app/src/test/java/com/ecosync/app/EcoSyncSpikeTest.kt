@@ -15,6 +15,7 @@ import com.ecosync.app.protocol.DeviceControlResultPayload
 import com.ecosync.app.protocol.DeviceStatePayload
 import com.ecosync.app.protocol.EnvelopeBuilder
 import com.ecosync.app.protocol.EnvelopeHeader
+import com.ecosync.app.protocol.WallpaperSyncPayload
 import com.ecosync.app.protocol.FileCompletePayload
 import com.ecosync.app.protocol.FileOfferPayload
 import com.ecosync.app.protocol.NotifDismissPayload
@@ -590,6 +591,14 @@ class EcoSyncSpikeTest {
         val parsedRes = DeviceControlResultPayload.fromJson(resEnv.payload)
         assertFalse(parsedRes.ok)
         assertEquals("DND required", parsedRes.error)
+
+        val wpEnv = EnvelopeHeader.parse(
+            EnvelopeBuilder.buildWallpaperSync(WallpaperSyncPayload(imageBase64 = "/9j/4AAQ", sha256 = "abc123")),
+        )
+        assertEquals("wallpaper_sync", wpEnv.type)
+        val parsedWp = WallpaperSyncPayload.fromJson(wpEnv.payload)
+        assertEquals("/9j/4AAQ", parsedWp.imageBase64)
+        assertEquals("abc123", parsedWp.sha256)
     }
 }
 

@@ -267,6 +267,18 @@ data class DeviceControlResultPayload(
     }
 }
 
+data class WallpaperSyncPayload(
+    val imageBase64: String,
+    val sha256: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): WallpaperSyncPayload = WallpaperSyncPayload(
+            imageBase64 = obj.getString("imageBase64"),
+            sha256 = obj.getString("sha256"),
+        )
+    }
+}
+
 object NotificationSanitizer {
     const val SELF_PACKAGE = "com.ecosync.app"
     private const val SENSITIVE_HIDDEN_PLACEHOLDER = "Sensitive notification content hidden"
@@ -509,6 +521,14 @@ object EnvelopeBuilder {
             if (error != null) put("error", error)
         }
         return wrap("device_control_result", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
+    }
+
+    fun buildWallpaperSync(wallpaper: WallpaperSyncPayload): String {
+        val payload = JSONObject().apply {
+            put("imageBase64", wallpaper.imageBase64)
+            put("sha256", wallpaper.sha256)
+        }
+        return wrap("wallpaper_sync", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }
 
     private fun wrap(type: String, payload: JSONObject, id: String, ts: Long): String {

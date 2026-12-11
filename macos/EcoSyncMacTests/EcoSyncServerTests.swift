@@ -1010,6 +1010,16 @@ final class EcoSyncServerTests: XCTestCase {
         let outboundCtrl: Envelope<DeviceControlPayload> = try await client.receive(Envelope<DeviceControlPayload>.self)
         XCTAssertEqual(outboundCtrl.type, .deviceControl)
         XCTAssertEqual(outboundCtrl.payload.stringValue, "vibrate")
+
+        var receivedWallpaper: WallpaperSyncPayload?
+        server.onWallpaperSync = { receivedWallpaper = $0 }
+        let sampleB64 = Data([0xFF, 0xD8, 0xFF, 0xE0]).base64EncodedString()
+        try await client.send(Envelope(type: .wallpaperSync, payload: WallpaperSyncPayload(
+            imageBase64: sampleB64,
+            sha256: "abc123"
+        )))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(receivedWallpaper?.imageBase64, sampleB64)
         client.close()
     }
 

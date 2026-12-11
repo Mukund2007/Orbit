@@ -54,6 +54,7 @@ final class AppState {
     var phoneRingerMode: String = "normal"
     var phoneBatteryPercent: Int?
     var phoneIsCharging: Bool = false
+    var phoneWallpaperImage: NSImage?
     var hasPhoneDeviceState: Bool = false
     var phoneControlError: String?
 
@@ -69,6 +70,7 @@ final class AppState {
     private var batteryRefreshTimer: Timer?
 
     init() {
+        self.phoneWallpaperImage = Self.loadSavedWallpaper()
         EcoSyncLogger.onNewEntry = { [weak self] in
             Task { @MainActor [weak self] in
                 self?.recentEvents = EcoSyncLogger.recentEvents()
@@ -236,6 +238,11 @@ final class AppState {
                     self?.phoneControlError = res.ok ? nil : (res.error ?? "Phone control failed")
                 }
             }
+            srv.onWallpaperSync = { [weak self] payload in
+                Task { @MainActor in
+                    self?.applyPhoneWallpaper(payload)
+                }
+            }
 
             srv.onConnectionStateChange = { [weak self] connected, deviceName in
                 Task { @MainActor [weak self] in
@@ -325,6 +332,8 @@ final class AppState {
         connectedDeviceName = nil
         pairedDeviceName = nil
         transferProgress = nil
+        phoneWallpaperImage = nil
+        Self.deleteSavedWallpaper()
     }
 
     func sendQuickReply(notifId: String, text: String) {
@@ -382,6 +391,36 @@ final class AppState {
                 EcoSyncLogger.log("File", "Failed to prepare file: \(error.localizedDescription)")
             }
         }
+    }
+
+    private static func wallpaperFileURL() -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("EcoSyncMac", isDirectory: true)
+            .appendingPathComponent("phone_wallpaper.jpg")
+    }
+
+    private static func loadSavedWallpaper() -> NSImage? {
+        guard let url = wallpaperFileURL(),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return NSImage(data: data)
+    }
+
+    private static func deleteSavedWallpaper() {
+        guard let url = wallpaperFileURL() else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    private func applyPhoneWallpaper(_ payload: WallpaperSyncPayload) {
+        guard let data = Data(base64Encoded: payload.imageBase64),
+              let image = NSImage(data: data) else {
+            return
+        }
+        phoneWallpaperImage = image
+        if let url = Self.wallpaperFileURL() {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+        EcoSyncLogger.log("Device", "Updated phone wallpaper (\(data.count) bytes)")
     }
 
     private func startBatteryRefreshTimer() {

@@ -1,12 +1,25 @@
 package com.ecosync.app.data
 
+import android.app.WallpaperManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.media.AudioManager
+import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
+import android.os.Environment
+import android.util.Base64
+import com.ecosync.app.protocol.BinaryChunkCodec
 import com.ecosync.app.protocol.DeviceControlPayload
 import com.ecosync.app.protocol.DeviceStatePayload
+import com.ecosync.app.protocol.WallpaperSyncPayload
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 object DeviceControlMapper {
@@ -69,6 +82,113 @@ class DeviceControlManager(private val appContext: Context) {
         val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
         return pct to charging
+    }
+
+    fun readWallpaperSyncPayload(): WallpaperSyncPayload? {
+        // 1. Try system WallpaperManager (lockscreen first, then home screen) when permitted
+        val canReadSystemWallpaper = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            true
+        }
+        if (canReadSystemWallpaper) {
+            try {
+                val wm = WallpaperManager.getInstance(appContext)
+                for (flag in listOf(WallpaperManager.FLAG_LOCK, WallpaperManager.FLAG_SYSTEM)) {
+                    wm.getWallpaperFile(flag)?.use { pfd ->
+                        val bmp = decodeSampledBitmapFromFd(pfd.fileDescriptor)
+                        if (bmp != null) {
+                            return encodeBitmapToWallpaperPayload(bmp)
+                        }
+                    }
+                }
+                val drawable = wm.drawable
+                if (drawable != null && drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
+                    val w = min(drawable.intrinsicWidth, 360)
+                    val h = (drawable.intrinsicHeight * (w.toFloat() / drawable.intrinsicWidth)).roundToInt().coerceAtLeast(1)
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bmp)
+                    drawable.setBounds(0, 0, w, h)
+                    drawable.draw(canvas)
+                    return encodeBitmapToWallpaperPayload(bmp)
+                }
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {
+            }
+        }
+
+        // 2. Fallback to user-picked wallpaper stored locally in filesDir
+        val customFile = File(appContext.filesDir, "custom_wallpaper.jpg")
+        if (customFile.exists()) {
+            val bytes = customFile.readBytes()
+            if (bytes.isNotEmpty() && bytes.size <= 42_000) {
+                return WallpaperSyncPayload(
+                    imageBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                    sha256 = BinaryChunkCodec.sha256Hex(bytes),
+                )
+            }
+        }
+        return null
+    }
+
+    fun saveAndEncodeCustomWallpaper(uri: Uri): WallpaperSyncPayload? {
+        val raw = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
+        val sample = computeInSampleSize(opts.outWidth, opts.outHeight, 360, 720)
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return null
+        val payload = encodeBitmapToWallpaperPayload(bmp) ?: return null
+        val compressed = Base64.decode(payload.imageBase64, Base64.NO_WRAP)
+        File(appContext.filesDir, "custom_wallpaper.jpg").writeBytes(compressed)
+        return payload
+    }
+
+    private fun decodeSampledBitmapFromFd(fd: java.io.FileDescriptor): Bitmap? {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFileDescriptor(fd, null, opts)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(opts.outWidth, opts.outHeight, 360, 720)
+        }
+        return BitmapFactory.decodeFileDescriptor(fd, null, decodeOpts)
+    }
+
+    private fun computeInSampleSize(width: Int, height: Int, reqW: Int, reqH: Int): Int {
+        var inSampleSize = 1
+        if (height > reqH || width > reqW) {
+            val halfH = height / 2
+            val halfW = width / 2
+            while (halfH / inSampleSize >= reqH && halfW / inSampleSize >= reqW) {
+                inSampleSize *= 2
+            }
+        }
+        return inSampleSize
+    }
+
+    private fun encodeBitmapToWallpaperPayload(bitmap: Bitmap): WallpaperSyncPayload? {
+        val maxW = 360f
+        val maxH = 720f
+        val scale = min(maxW / bitmap.width.toFloat(), maxH / bitmap.height.toFloat()).coerceAtMost(1f)
+        val targetW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+        val targetH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = if (targetW != bitmap.width || targetH != bitmap.height) {
+            Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        } else {
+            bitmap
+        }
+
+        for (quality in listOf(80, 65, 50, 35)) {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            val bytes = out.toByteArray()
+            if (bytes.size <= 40_000) {
+                return WallpaperSyncPayload(
+                    imageBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                    sha256 = BinaryChunkCodec.sha256Hex(bytes),
+                )
+            }
+        }
+        return null
     }
 
     fun applyControl(control: DeviceControlPayload): Pair<DeviceStatePayload, String?> {

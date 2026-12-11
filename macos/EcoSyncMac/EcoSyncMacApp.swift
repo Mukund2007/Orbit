@@ -28,10 +28,19 @@ struct EcoSyncMacApp: App {
                 }
             )
         } label: {
-            Label(
-                "EcoSync",
-                systemImage: appDelegate.appState.isConnected ? "iphone.and.arrow.forward" : "iphone.slash"
-            )
+            if appDelegate.appState.isConnected {
+                HStack(spacing: 5) {
+                    Image(systemName: "iphone")
+                    Text(appDelegate.appState.connectedDeviceName ?? appDelegate.appState.pairedDeviceName ?? "EcoSync")
+                    if let pct = appDelegate.appState.phoneBatteryPercent {
+                        Text("·")
+                        Image(systemName: appDelegate.appState.phoneIsCharging ? "battery.100percent.bolt" : "battery.75percent")
+                        Text("\(pct)%")
+                    }
+                }
+            } else {
+                Label("EcoSync", systemImage: "iphone.slash")
+            }
         }
         .menuBarExtraStyle(.window)
 

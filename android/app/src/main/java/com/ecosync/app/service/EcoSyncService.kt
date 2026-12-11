@@ -390,6 +390,24 @@ class EcoSyncService : Service() {
         activeSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "brightness", value = clamped)))
     }
 
+    fun syncWallpaperNow() {
+        val ws = activeSocket ?: return
+        ioExecutor.execute {
+            val wp = deviceControlManager.readWallpaperSyncPayload() ?: return@execute
+            EcoSyncLogger.logEnvelope("SEND", "wallpaper_sync", wp.sha256.take(8))
+            ws.send(EnvelopeBuilder.buildWallpaperSync(wp))
+        }
+    }
+
+    fun setCustomWallpaperUri(uri: android.net.Uri) {
+        ioExecutor.execute {
+            val wp = deviceControlManager.saveAndEncodeCustomWallpaper(uri) ?: return@execute
+            val ws = activeSocket ?: return@execute
+            EcoSyncLogger.logEnvelope("SEND", "wallpaper_sync", wp.sha256.take(8))
+            ws.send(EnvelopeBuilder.buildWallpaperSync(wp))
+        }
+    }
+
     fun sendMirroredNotification(notif: NotifPostPayload) {
         val ws = activeSocket ?: return
         val msg = EnvelopeBuilder.buildNotifPost(notif)
@@ -612,6 +630,7 @@ class EcoSyncService : Service() {
                     val initialState = deviceControlManager.currentState()
                     lastSentDeviceState = initialState
                     webSocket.send(EnvelopeBuilder.buildDeviceState(initialState))
+                    syncWallpaperNow()
                     startHeartbeatLoop(webSocket)
                 }
 

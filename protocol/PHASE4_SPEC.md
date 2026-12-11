@@ -47,3 +47,14 @@ Sent when a `device_control` command fails or requires an OS permission (such as
   "error": "Allow Do Not Disturb access on phone for Silent mode"
 }
 ```
+
+## 4. `wallpaper_sync` (Android → Mac)
+Sent on connect (and when changed/picked) so Mac's companion preview displays the phone's real wallpaper.
+```json
+{
+  "imageBase64": "<jpeg-base64>",
+  "sha256": "<hex>"
+}
+```
+- Scaled down to max `360×720` JPEG (`<= 42 KB` raw) so the JSON envelope remains well below the 64 KB WebSocket limit.
+
