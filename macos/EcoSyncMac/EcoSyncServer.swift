@@ -193,7 +193,13 @@ final class EcoSyncServer: @unchecked Sendable {
                 onResult?(nil)
             case .failed(let err):
                 EcoSyncLogger.log("Server", "NWListener failed: \(err)")
-                onResult?(err)
+                if let onResult {
+                    onResult(err)
+                } else if usePreferredPort {
+                    EcoSyncLogger.log("Server", "Restart on preferred port \(self.config.preferredPort) failed (\(err)); falling back to .any")
+                    self.stopListenerLocked()
+                    try? self.startListenerLocked(usePreferredPort: false, readySem: nil, onResult: nil)
+                }
             case .cancelled:
                 EcoSyncLogger.log("Server", "NWListener cancelled")
             default:
