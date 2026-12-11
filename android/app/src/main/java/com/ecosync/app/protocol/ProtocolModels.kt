@@ -205,6 +205,56 @@ data class CallActionResultPayload(
     val error: String?,
 )
 
+data class DeviceStatePayload(
+    val volume: Double,
+    val muted: Boolean,
+    val brightness: Double? = null,
+    val ringerMode: String? = null,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): DeviceStatePayload = DeviceStatePayload(
+            volume = obj.optDouble("volume", 0.5).coerceIn(0.0, 1.0),
+            muted = obj.optBoolean("muted", false),
+            brightness = if (obj.has("brightness") && !obj.isNull("brightness")) {
+                obj.optDouble("brightness", 0.5).coerceIn(0.0, 1.0)
+            } else {
+                null
+            },
+            ringerMode = obj.optString("ringerMode").takeIf { it.isNotEmpty() },
+        )
+    }
+}
+
+data class DeviceControlPayload(
+    val target: String,
+    val value: Double? = null,
+    val boolValue: Boolean? = null,
+    val stringValue: String? = null,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): DeviceControlPayload = DeviceControlPayload(
+            target = obj.getString("target"),
+            value = if (obj.has("value") && !obj.isNull("value")) obj.optDouble("value") else null,
+            boolValue = if (obj.has("boolValue") && !obj.isNull("boolValue")) obj.optBoolean("boolValue") else null,
+            stringValue = obj.optString("stringValue").takeIf { it.isNotEmpty() },
+        )
+    }
+}
+
+data class DeviceControlResultPayload(
+    val target: String,
+    val ok: Boolean,
+    val error: String? = null,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): DeviceControlResultPayload = DeviceControlResultPayload(
+            target = obj.getString("target"),
+            ok = obj.getBoolean("ok"),
+            error = obj.optString("error").takeIf { it.isNotEmpty() },
+        )
+    }
+}
+
 object NotificationSanitizer {
     const val SELF_PACKAGE = "com.ecosync.app"
     private const val SENSITIVE_HIDDEN_PLACEHOLDER = "Sensitive notification content hidden"
@@ -416,6 +466,35 @@ object EnvelopeBuilder {
             if (error != null) put("error", error)
         }
         return wrap("call_action_result", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
+    }
+
+    fun buildDeviceState(state: DeviceStatePayload): String {
+        val payload = JSONObject().apply {
+            put("volume", state.volume)
+            put("muted", state.muted)
+            if (state.brightness != null) put("brightness", state.brightness)
+            if (state.ringerMode != null) put("ringerMode", state.ringerMode)
+        }
+        return wrap("device_state", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
+    }
+
+    fun buildDeviceControl(control: DeviceControlPayload): String {
+        val payload = JSONObject().apply {
+            put("target", control.target)
+            if (control.value != null) put("value", control.value)
+            if (control.boolValue != null) put("boolValue", control.boolValue)
+            if (control.stringValue != null) put("stringValue", control.stringValue)
+        }
+        return wrap("device_control", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
+    }
+
+    fun buildDeviceControlResult(target: String, ok: Boolean, error: String? = null): String {
+        val payload = JSONObject().apply {
+            put("target", target)
+            put("ok", ok)
+            if (error != null) put("error", error)
+        }
+        return wrap("device_control_result", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }
 
     private fun wrap(type: String, payload: JSONObject, id: String, ts: Long): String {

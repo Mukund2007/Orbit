@@ -64,6 +64,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -364,6 +365,9 @@ private fun EcoSyncAppScreen(
                                 service?.setMirrorNotifications(enabled)
                             }
                         },
+                        onSetMacVolume = { value -> service?.setMacVolume(value) },
+                        onSetMacMuted = { muted -> service?.setMacMuted(muted) },
+                        onSetMacBrightness = { value -> service?.setMacBrightness(value) },
                         onReconnect = { service?.reconnectNow() },
                         onUnpair = { service?.unpair() },
                     )
@@ -548,6 +552,9 @@ private fun StatusScreen(
     onSendFile: () -> Unit,
     onToggleAutoSyncClipboard: (Boolean) -> Unit,
     onToggleMirrorNotifications: (Boolean) -> Unit,
+    onSetMacVolume: (Double) -> Unit,
+    onSetMacMuted: (Boolean) -> Unit,
+    onSetMacBrightness: (Double) -> Unit,
     onReconnect: () -> Unit,
     onUnpair: () -> Unit,
 ) {
@@ -593,6 +600,19 @@ private fun StatusScreen(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Send File", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
+
+        // Mac Sound & Brightness Controls
+        if (isConnected) {
+            MacDeviceControlsCard(
+                macVolume = snapshot.macVolume ?: 0.5,
+                macMuted = snapshot.macMuted,
+                macBrightness = snapshot.macBrightness ?: 0.5,
+                error = snapshot.deviceControlError,
+                onVolumeChange = onSetMacVolume,
+                onMutedChange = onSetMacMuted,
+                onBrightnessChange = onSetMacBrightness,
+            )
         }
 
         // Active File Transfer Progress
@@ -749,6 +769,78 @@ private fun StatusScreen(
                 Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Unpair")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacDeviceControlsCard(
+    macVolume: Double,
+    macMuted: Boolean,
+    macBrightness: Double,
+    error: String?,
+    onVolumeChange: (Double) -> Unit,
+    onMutedChange: (Boolean) -> Unit,
+    onBrightnessChange: (Double) -> Unit,
+) {
+    var volumeDraft by remember(macVolume) { mutableStateOf(macVolume.toFloat()) }
+    var brightnessDraft by remember(macBrightness) { mutableStateOf(macBrightness.toFloat()) }
+
+    OutlinedCard(
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Mac Sound & Brightness",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                FilledTonalButton(
+                    onClick = { onMutedChange(!macMuted) },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(if (macMuted) "Unmute" else "Mute", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Sound Volume", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${(volumeDraft * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+            }
+            Slider(
+                value = volumeDraft,
+                onValueChange = { volumeDraft = it },
+                onValueChangeFinished = { onVolumeChange(volumeDraft.toDouble()) },
+                valueRange = 0f..1f,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Display Brightness", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("${(brightnessDraft * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+            }
+            Slider(
+                value = brightnessDraft,
+                onValueChange = { brightnessDraft = it },
+                onValueChangeFinished = { onBrightnessChange(brightnessDraft.toDouble()) },
+                valueRange = 0f..1f,
+            )
+
+            if (!error.isNullOrBlank()) {
+                Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
         }
     }

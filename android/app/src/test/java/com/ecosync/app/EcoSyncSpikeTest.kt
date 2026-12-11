@@ -1,6 +1,7 @@
 package com.ecosync.app
 
 import com.ecosync.app.data.ClipboardSyncHelper
+import com.ecosync.app.data.DeviceControlMapper
 import com.ecosync.app.diagnostics.DiagnosticsRingBuffer
 import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
@@ -9,6 +10,9 @@ import com.ecosync.app.network.NsdMatcher
 import com.ecosync.app.protocol.BinaryChunkCodec
 import com.ecosync.app.protocol.CallActionPayload
 import com.ecosync.app.protocol.ClipSetPayload
+import com.ecosync.app.protocol.DeviceControlPayload
+import com.ecosync.app.protocol.DeviceControlResultPayload
+import com.ecosync.app.protocol.DeviceStatePayload
 import com.ecosync.app.protocol.EnvelopeBuilder
 import com.ecosync.app.protocol.EnvelopeHeader
 import com.ecosync.app.protocol.FileCompletePayload
@@ -539,6 +543,44 @@ class EcoSyncSpikeTest {
         )
         assertEquals(1_700_000_007_000L, steadyUpdate.connectedAtMs)
         assertEquals(13_000L, steadyUpdate.elapsedMs)
+    }
+
+    @Test
+    fun phase4DeviceControlMappingAndEnvelopeRoundTrip() {
+        assertEquals(0.5, DeviceControlMapper.volumeIndexToNormalized(7, 14), 0.001)
+        assertEquals(15, DeviceControlMapper.normalizedToVolumeIndex(1.0, 15))
+        assertEquals(0, DeviceControlMapper.normalizedToVolumeIndex(-0.5, 15))
+        assertEquals("vibrate", DeviceControlMapper.ringerModeToString(android.media.AudioManager.RINGER_MODE_VIBRATE))
+        assertEquals(android.media.AudioManager.RINGER_MODE_SILENT, DeviceControlMapper.stringToRingerMode("silent"))
+
+        val stateEnv = EnvelopeHeader.parse(
+            EnvelopeBuilder.buildDeviceState(
+                DeviceStatePayload(volume = 0.7, muted = false, brightness = 0.45, ringerMode = "normal"),
+            ),
+        )
+        assertEquals("device_state", stateEnv.type)
+        val parsedState = DeviceStatePayload.fromJson(stateEnv.payload)
+        assertEquals(0.7, parsedState.volume, 0.001)
+        assertEquals(0.45, parsedState.brightness!!, 0.001)
+        assertEquals("normal", parsedState.ringerMode)
+
+        val ctrlEnv = EnvelopeHeader.parse(
+            EnvelopeBuilder.buildDeviceControl(
+                DeviceControlPayload(target = "brightness", value = 0.8),
+            ),
+        )
+        assertEquals("device_control", ctrlEnv.type)
+        val parsedCtrl = DeviceControlPayload.fromJson(ctrlEnv.payload)
+        assertEquals("brightness", parsedCtrl.target)
+        assertEquals(0.8, parsedCtrl.value!!, 0.001)
+
+        val resEnv = EnvelopeHeader.parse(
+            EnvelopeBuilder.buildDeviceControlResult("ringer_mode", ok = false, error = "DND required"),
+        )
+        assertEquals("device_control_result", resEnv.type)
+        val parsedRes = DeviceControlResultPayload.fromJson(resEnv.payload)
+        assertFalse(parsedRes.ok)
+        assertEquals("DND required", parsedRes.error)
     }
 }
 

@@ -6,10 +6,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -26,6 +29,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.ecosync.app.MainActivity
 import com.ecosync.app.data.ClipboardSyncHelper
+import com.ecosync.app.data.DeviceControlManager
 import com.ecosync.app.data.KeystoreCredentialStore
 import com.ecosync.app.data.PairedMacCredentials
 import com.ecosync.app.diagnostics.DiagnosticsLog
@@ -36,6 +40,9 @@ import com.ecosync.app.network.NsdDiscovery
 import com.ecosync.app.network.TransferProgress
 import com.ecosync.app.protocol.CallActionPayload
 import com.ecosync.app.protocol.ClipSetPayload
+import com.ecosync.app.protocol.DeviceControlPayload
+import com.ecosync.app.protocol.DeviceControlResultPayload
+import com.ecosync.app.protocol.DeviceStatePayload
 import com.ecosync.app.protocol.EnvelopeBuilder
 import com.ecosync.app.protocol.EnvelopeHeader
 import com.ecosync.app.protocol.ErrorPayload
@@ -92,6 +99,10 @@ data class ServiceStatusSnapshot(
     val mirrorNotifications: Boolean = false,
     val transferProgress: TransferProgress? = null,
     val lastReceivedFileName: String? = null,
+    val macVolume: Double? = null,
+    val macMuted: Boolean = false,
+    val macBrightness: Double? = null,
+    val deviceControlError: String? = null,
 )
 
 class EcoSyncService : Service() {
@@ -105,6 +116,7 @@ class EcoSyncService : Service() {
     private lateinit var nsdDiscovery: NsdDiscovery
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var clipboardHelper: ClipboardSyncHelper
+    private lateinit var deviceControlManager: DeviceControlManager
     private lateinit var fileTransferManager: AndroidFileTransferManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
@@ -112,6 +124,15 @@ class EcoSyncService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var telephonyManager: TelephonyManager? = null
     private var callStateCallback: Any? = null
+    private var audioReceiverRegistered = false
+
+    private val audioStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val ws = activeSocket ?: return
+            val state = deviceControlManager.currentState()
+            ws.send(EnvelopeBuilder.buildDeviceState(state))
+        }
+    }
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val heartbeat = HeartbeatTracker(pingIntervalMs = 15_000L, pongTimeoutMs = 10_000L)
@@ -163,6 +184,7 @@ class EcoSyncService : Service() {
         store = KeystoreCredentialStore(applicationContext)
         nsdDiscovery = NsdDiscovery(applicationContext)
         clipboardHelper = ClipboardSyncHelper(store.getOrCreateAndroidDeviceId())
+        deviceControlManager = DeviceControlManager(applicationContext)
         fileTransferManager = AndroidFileTransferManager(
             context = applicationContext,
             onProgress = { progress ->
@@ -179,6 +201,7 @@ class EcoSyncService : Service() {
         createNotificationChannel()
         registerWifiCallback()
         registerCallStateCallbackIfPermitted()
+        registerAudioStateReceiver()
 
         val saved = store.loadPairedCredentials()
         if (saved != null) {
@@ -218,6 +241,7 @@ class EcoSyncService : Service() {
         } catch (_: Exception) {
         }
         unregisterCallStateCallback()
+        unregisterAudioStateReceiver()
         closeActiveSocket(1000, "service_destroyed")
         releaseWifiLock()
         NotificationBridgeBus.serviceRef = null
@@ -326,6 +350,23 @@ class EcoSyncService : Service() {
 
     fun setMirrorNotifications(enabled: Boolean) {
         updateStatus(mirrorNotifications = enabled)
+    }
+
+    fun setMacVolume(value: Double) {
+        val clamped = value.coerceIn(0.0, 1.0)
+        updateStatus(macVolume = clamped, deviceControlError = null)
+        activeSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "volume", value = clamped)))
+    }
+
+    fun setMacMuted(muted: Boolean) {
+        updateStatus(macMuted = muted, deviceControlError = null)
+        activeSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "mute", boolValue = muted)))
+    }
+
+    fun setMacBrightness(value: Double) {
+        val clamped = value.coerceIn(0.0, 1.0)
+        updateStatus(macBrightness = clamped, deviceControlError = null)
+        activeSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "brightness", value = clamped)))
     }
 
     fun sendMirroredNotification(notif: NotifPostPayload) {
@@ -545,7 +586,9 @@ class EcoSyncService : Service() {
                         detail = "Connected to ${pairOk.deviceName}",
                         pairedMacName = pairOk.deviceName,
                         backoffAttempt = 0,
+                        deviceControlError = null,
                     )
+                    webSocket.send(EnvelopeBuilder.buildDeviceState(deviceControlManager.currentState()))
                     startHeartbeatLoop(webSocket)
                 }
 
@@ -659,6 +702,30 @@ class EcoSyncService : Service() {
                     DiagnosticsLog.record("Call", "Executed call action=${callAction.action} ok=$ok err=${err ?: "none"}")
                     EcoSyncLogger.logEnvelope("SEND", "call_action_result", if (ok) "ok" else "err")
                     webSocket.send(EnvelopeBuilder.buildCallActionResult(callAction.notifId, callAction.action, ok, err))
+                }
+
+                "device_state" -> {
+                    val state = DeviceStatePayload.fromJson(header.payload)
+                    updateStatus(
+                        macVolume = state.volume,
+                        macMuted = state.muted,
+                        macBrightness = state.brightness ?: _status.value.macBrightness,
+                    )
+                }
+
+                "device_control" -> {
+                    val ctrl = DeviceControlPayload.fromJson(header.payload)
+                    val (updated, err) = deviceControlManager.applyControl(ctrl)
+                    webSocket.send(EnvelopeBuilder.buildDeviceState(updated))
+                    if (err != null) {
+                        DiagnosticsLog.record("Device", "Control ${ctrl.target} failed: $err")
+                        webSocket.send(EnvelopeBuilder.buildDeviceControlResult(ctrl.target, ok = false, error = err))
+                    }
+                }
+
+                "device_control_result" -> {
+                    val res = DeviceControlResultPayload.fromJson(header.payload)
+                    updateStatus(deviceControlError = if (res.ok) null else (res.error ?: "Mac control failed"))
                 }
             }
         } catch (e: Exception) {
@@ -795,6 +862,28 @@ class EcoSyncService : Service() {
         }
     }
 
+    private fun registerAudioStateReceiver() {
+        if (audioReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction("android.media.VOLUME_CHANGED_ACTION")
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+        }
+        try {
+            ContextCompat.registerReceiver(this, audioStateReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            audioReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterAudioStateReceiver() {
+        if (!audioReceiverRegistered) return
+        audioReceiverRegistered = false
+        try {
+            unregisterReceiver(audioStateReceiver)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun registerCallStateCallbackIfPermitted() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         if (callStateCallback != null) return
@@ -887,6 +976,10 @@ class EcoSyncService : Service() {
         mirrorNotifications: Boolean = _status.value.mirrorNotifications,
         transferProgress: TransferProgress? = _status.value.transferProgress,
         lastReceivedFileName: String? = _status.value.lastReceivedFileName,
+        macVolume: Double? = _status.value.macVolume,
+        macMuted: Boolean = _status.value.macMuted,
+        macBrightness: Double? = _status.value.macBrightness,
+        deviceControlError: String? = _status.value.deviceControlError,
     ) {
         _status.value = ServiceStatusSnapshot(
             phase = phase,
@@ -899,6 +992,10 @@ class EcoSyncService : Service() {
             mirrorNotifications = mirrorNotifications,
             transferProgress = transferProgress,
             lastReceivedFileName = lastReceivedFileName,
+            macVolume = macVolume,
+            macMuted = macMuted,
+            macBrightness = macBrightness,
+            deviceControlError = deviceControlError,
         )
     }
 
