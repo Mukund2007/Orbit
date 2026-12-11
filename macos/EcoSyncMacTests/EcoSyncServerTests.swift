@@ -683,8 +683,14 @@ final class EcoSyncServerTests: XCTestCase {
         bridge.handleInboundPost(msg)
         XCTAssertTrue(presenter.posted.isEmpty)
 
-        // Enable and receive notification + incoming call
+        // Muted package is filtered out even when enabled
         bridge.isEnabled = true
+        bridge.mutedPackages = ["com.whatsapp"]
+        bridge.handleInboundPost(msg)
+        XCTAssertTrue(presenter.posted.isEmpty)
+        bridge.mutedPackages = []
+
+        // Enable and receive notification + incoming call
         bridge.handleInboundPost(msg)
         XCTAssertEqual(presenter.posted.count, 1)
         XCTAssertEqual(bridge.activeNotifications.count, 1)

@@ -42,6 +42,42 @@ final class AppState {
         static let autoOpenSharedLinks = "ecosync.autoOpenSharedLinks"
         static let syncBatteryAndSound = "ecosync.syncBatteryAndSound"
         static let syncPhoneWallpaper = "ecosync.syncPhoneWallpaper"
+        static let syncNotifDismissals = "ecosync.syncNotifDismissals"
+        static let openAppOnNotifClick = "ecosync.openAppOnNotifClick"
+        static let systemNotifMode = "ecosync.systemNotifMode"
+        static let callAlertMode = "ecosync.callAlertMode"
+        static let ringForCalls = "ecosync.ringForCalls"
+        static let mutedNotifPackages = "ecosync.mutedNotifPackages"
+    }
+
+    var syncNotifDismissals: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.syncNotifDismissals) as? Bool) ?? true {
+        didSet {
+            UserDefaults.standard.set(syncNotifDismissals, forKey: DefaultsKey.syncNotifDismissals)
+            notificationBridge?.syncDismissals = syncNotifDismissals
+        }
+    }
+
+    var openAppOnNotifClick: Bool = UserDefaults.standard.bool(forKey: DefaultsKey.openAppOnNotifClick) {
+        didSet { UserDefaults.standard.set(openAppOnNotifClick, forKey: DefaultsKey.openAppOnNotifClick) }
+    }
+
+    var systemNotifMode: String = UserDefaults.standard.string(forKey: DefaultsKey.systemNotifMode) ?? "default" {
+        didSet { UserDefaults.standard.set(systemNotifMode, forKey: DefaultsKey.systemNotifMode) }
+    }
+
+    var callAlertMode: String = UserDefaults.standard.string(forKey: DefaultsKey.callAlertMode) ?? "popup" {
+        didSet { UserDefaults.standard.set(callAlertMode, forKey: DefaultsKey.callAlertMode) }
+    }
+
+    var ringForCalls: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.ringForCalls) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(ringForCalls, forKey: DefaultsKey.ringForCalls) }
+    }
+
+    var mutedNotifPackages: Set<String> = Set(UserDefaults.standard.stringArray(forKey: DefaultsKey.mutedNotifPackages) ?? []) {
+        didSet {
+            UserDefaults.standard.set(Array(mutedNotifPackages), forKey: DefaultsKey.mutedNotifPackages)
+            notificationBridge?.mutedPackages = mutedNotifPackages
+        }
     }
 
     var fallbackMdns: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.fallbackMdns) as? Bool) ?? true {
@@ -200,6 +236,8 @@ final class AppState {
             let systemCenter = SystemNotificationCenter()
             let notifBridge = NotificationBridge(presenter: systemCenter)
             notifBridge.isEnabled = mirrorNotifications
+            notifBridge.syncDismissals = syncNotifDismissals
+            notifBridge.mutedPackages = mutedNotifPackages
             self.notificationBridge = notifBridge
 
             var serverConfig = EcoSyncServer.Configuration()
@@ -250,12 +288,20 @@ final class AppState {
             srv.onNotifPost = { [weak self, weak notifBridge] payload in
                 Task { @MainActor in
                     guard let self, let notifBridge, notifBridge.isEnabled else { return }
+                    if !payload.isCall && self.mutedNotifPackages.contains(payload.packageName) {
+                        return
+                    }
                     notifBridge.handleInboundPost(payload)
                     if payload.isCall, let call = notifBridge.activeCall {
-                        self.floatingPopup.showCall(call, statusMessage: notifBridge.callStatusMessage) { action in
-                            self.sendCallAction(notifId: call.notifId, action: action)
+                        if self.callAlertMode == "popup" {
+                            self.floatingPopup.showCall(call, statusMessage: notifBridge.callStatusMessage) { action in
+                                self.sendCallAction(notifId: call.notifId, action: action)
+                            }
                         }
-                    } else if !payload.isCall {
+                        if payload.callState == "ringing" && self.ringForCalls && self.callAlertMode != "off" {
+                            NSSound.beep()
+                        }
+                    } else if !payload.isCall && self.systemNotifMode != "system_only" {
                         self.floatingPopup.showNotification(
                             payload,
                             onReply: { replyText in
@@ -440,6 +486,18 @@ final class AppState {
 
     func launchPhoneApp(_ packageName: String) {
         server?.sendLaunchApp(LaunchAppPayload(packageName: packageName))
+    }
+
+    func isAppNotificationEnabled(_ packageName: String) -> Bool {
+        !mutedNotifPackages.contains(packageName)
+    }
+
+    func setAppNotificationEnabled(_ packageName: String, enabled: Bool) {
+        if enabled {
+            mutedNotifPackages.remove(packageName)
+        } else {
+            mutedNotifPackages.insert(packageName)
+        }
     }
 
     private func applyAppsList(_ payload: AppsListPayload) {

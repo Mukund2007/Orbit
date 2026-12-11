@@ -177,6 +177,8 @@ final class NotificationBridge {
     private let presenter: NotificationPresenting
     private let nowProvider: () -> Date
     var isEnabled: Bool = false
+    var syncDismissals: Bool = true
+    var mutedPackages: Set<String> = []
     private(set) var activeNotifications: [NotifPostPayload] = []
     private(set) var activeCall: NotifPostPayload?
     private(set) var callStatusMessage: String?
@@ -203,6 +205,9 @@ final class NotificationBridge {
 
     func handleInboundPost(_ payload: NotifPostPayload) {
         guard isEnabled else { return }
+        if !payload.isCall && mutedPackages.contains(payload.packageName) {
+            return
+        }
         EcoSyncLogger.log("Notif", "Mirrored notification pkg=\(payload.packageName) isCall=\(payload.isCall)")
 
         if payload.isCall {
@@ -337,7 +342,9 @@ final class NotificationBridge {
         activeNotifications.removeAll { $0.notifId == notifId }
         updateHistoryOutcome(notifId: notifId, outcome: "Dismissed")
         presenter.removeNotification(notifId: notifId)
-        onSendDismiss?(NotifDismissPayload(notifId: notifId))
+        if syncDismissals {
+            onSendDismiss?(NotifDismissPayload(notifId: notifId))
+        }
         onUpdate?()
     }
 

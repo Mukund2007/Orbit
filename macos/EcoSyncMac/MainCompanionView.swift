@@ -1182,26 +1182,153 @@ struct MainCompanionView: View {
     }
 
     private var notificationsSettingsPane: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Notifications & Alerts")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 18) {
+            Label("Notifications Sync", systemImage: "bell.badge")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
 
-            VStack(alignment: .leading, spacing: 12) {
-                Toggle("Mirror Phone Notifications & Calls", isOn: $appState.mirrorNotifications)
-                    .toggleStyle(.switch)
+            VStack(spacing: 12) {
+                HStack {
+                    Label("Mirror notifications & calls", systemImage: "bell")
+                    Spacer()
+                    Toggle("", isOn: $appState.mirrorNotifications)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
                 Divider()
                 HStack {
-                    Text("History Items (\(appState.notificationHistory.count))")
-                        .foregroundStyle(.secondary)
+                    Label("Sync notification dismissals", systemImage: "bell.slash")
                     Spacer()
-                    Button("Clear History") {
-                        appState.clearHistory()
+                    Toggle("", isOn: $appState.syncNotifDismissals)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                Divider()
+                HStack {
+                    HStack(spacing: 6) {
+                        Label("Open app on notification click", systemImage: "arrow.up.forward.app")
+                        Text("BETA")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(appState.notificationHistory.isEmpty)
+                    Spacer()
+                    Toggle("", isOn: $appState.openAppOnNotifClick)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                Divider()
+                HStack {
+                    Label("System Notifications", systemImage: "bell")
+                    Spacer()
+                    Picker("", selection: $appState.systemNotifMode) {
+                        Text("Default").tag("default")
+                        Text("HUD Only").tag("hud_only")
+                        Text("System Only").tag("system_only")
+                    }
+                    .labelsHidden()
+                    .frame(width: 130)
                 }
             }
             .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+            Label("Call Alerts", systemImage: "phone")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 12) {
+                HStack {
+                    Label("Call alert", systemImage: "phone.arrow.down.left")
+                    Spacer()
+                    Picker("", selection: $appState.callAlertMode) {
+                        Text("Pop-up").tag("popup")
+                        Text("Banner Only").tag("banner")
+                        Text("Off").tag("off")
+                    }
+                    .labelsHidden()
+                    .frame(width: 130)
+                }
+                Divider()
+                HStack {
+                    Label("Ring for calls", systemImage: "speaker.wave.2")
+                    Spacer()
+                    Toggle("", isOn: $appState.ringForCalls)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+            HStack {
+                Label("App notifications", systemImage: "app.badge")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !appState.mutedNotifPackages.isEmpty {
+                    Button("Enable All") {
+                        appState.mutedNotifPackages.removeAll()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                }
+            }
+
+            VStack(spacing: 0) {
+                if appState.phoneApps.isEmpty {
+                    Text(appState.isConnected ? "Loading phone apps…" : "Connect your phone to configure per-app notifications.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                } else {
+                    ForEach(Array(appState.phoneApps.enumerated()), id: \.element.id) { index, app in
+                        HStack(spacing: 12) {
+                            Group {
+                                if let icon = app.icon {
+                                    Image(nsImage: icon)
+                                        .resizable()
+                                        .scaledToFit()
+                                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                } else {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color.white.opacity(0.12))
+                                        .overlay(Image(systemName: "app.fill").font(.caption).foregroundStyle(.secondary))
+                                }
+                            }
+                            .frame(width: 24, height: 24)
+
+                            Text(app.appName)
+                                .font(.subheadline)
+                                .lineLimit(1)
+
+                            Spacer()
+
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { appState.isAppNotificationEnabled(app.packageName) },
+                                    set: { appState.setAppNotificationEnabled(app.packageName, enabled: $0) }
+                                )
+                            )
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+
+                        if index < appState.phoneApps.count - 1 {
+                            Divider()
+                                .padding(.leading, 52)
+                        }
+                    }
+                }
+            }
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
         }
