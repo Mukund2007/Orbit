@@ -21,6 +21,10 @@ import com.ecosync.app.protocol.PairOkPayload
 import com.ecosync.app.protocol.PairingQrPayload
 import com.ecosync.app.security.EcoSyncLogger
 import com.ecosync.app.security.PinnedFingerprintTrustManager
+import com.ecosync.app.service.CallActionRouter
+import com.ecosync.app.service.CallActionStep
+import com.ecosync.app.service.CallMetadataExtractor
+import com.ecosync.app.service.CallTimingInput
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -386,6 +390,7 @@ class EcoSyncSpikeTest {
             isCall = true,
             callState = "active",
             callConnectedAtMs = 1_700_000_005_000L,
+            callElapsedMs = 3_500L,
         )
         val postHeader = EnvelopeHeader.parse(EnvelopeBuilder.buildNotifPost(post))
         assertEquals("notif_post", postHeader.type)
@@ -393,6 +398,15 @@ class EcoSyncSpikeTest {
         assertTrue(postHeader.payload.getBoolean("canReply"))
         assertEquals("active", postHeader.payload.getString("callState"))
         assertEquals(1_700_000_005_000L, postHeader.payload.getLong("callConnectedAtMs"))
+        assertEquals(3_500L, postHeader.payload.getLong("callElapsedMs"))
+
+        val actionResHeader = EnvelopeHeader.parse(
+            EnvelopeBuilder.buildCallActionResult("c-1", "end", ok = false, error = "endCall=false"),
+        )
+        assertEquals("call_action_result", actionResHeader.type)
+        assertEquals("end", actionResHeader.payload.getString("action"))
+        assertFalse(actionResHeader.payload.getBoolean("ok"))
+        assertEquals("endCall=false", actionResHeader.payload.getString("error"))
 
         val replyPayload = NotifReplyPayload.fromJson(
             org.json.JSONObject().put("notifId", "n-123").put("replyText", "On my way"),
@@ -407,6 +421,124 @@ class EcoSyncSpikeTest {
         val dismissHeader = EnvelopeHeader.parse(EnvelopeBuilder.buildNotifDismiss("n-123"))
         assertEquals("notif_dismiss", dismissHeader.type)
         assertEquals("n-123", NotifDismissPayload.fromJson(dismissHeader.payload).notifId)
+    }
+
+    @Test
+    fun samsungDialerCallActionPrefersTelecomOverActivityIntent() {
+        val samsungEndSteps = CallActionRouter.planSteps(
+            packageName = "com.samsung.android.incallui",
+            hasPendingIntent = true,
+            isActivityPendingIntent = true,
+            hasAnswerPhoneCallsPermission = true,
+        )
+        assertEquals(listOf(CallActionStep.TELECOM_MANAGER), samsungEndSteps)
+
+        val samsungNoPermSteps = CallActionRouter.planSteps(
+            packageName = "com.samsung.android.incallui",
+            hasPendingIntent = true,
+            isActivityPendingIntent = true,
+            hasAnswerPhoneCallsPermission = false,
+        )
+        assertTrue(samsungNoPermSteps.isEmpty())
+
+        val voipSteps = CallActionRouter.planSteps(
+            packageName = "com.whatsapp",
+            hasPendingIntent = true,
+            isActivityPendingIntent = false,
+            hasAnswerPhoneCallsPermission = true,
+        )
+        assertEquals(listOf(CallActionStep.PENDING_INTENT, CallActionStep.TELECOM_MANAGER), voipSteps)
+    }
+
+    @Test
+    fun callMetadataExtractorUsesNotifWhenWithoutChronometerAndTracksAnswerJump() {
+        val ringing = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = true,
+                hasDeclineIntent = true,
+                hasHangUpIntent = false,
+                callType = 1,
+                showsChronometer = false,
+                notifWhenMs = 1_700_000_000_000L,
+                text = "Incoming call",
+                subText = "",
+                nowMs = 1_700_000_002_000L,
+            ),
+        )
+        assertEquals("ringing", ringing.state)
+        assertEquals(null, ringing.connectedAtMs)
+
+        val dialing = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = false,
+                hasDeclineIntent = false,
+                hasHangUpIntent = true,
+                callType = 2,
+                showsChronometer = false,
+                notifWhenMs = 1_700_000_005_000L,
+                text = "Dialing…",
+                subText = "",
+                nowMs = 1_700_000_006_000L,
+            ),
+        )
+        assertEquals("dialing", dialing.state)
+        assertEquals(null, dialing.connectedAtMs)
+
+        val samsungActive = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = false,
+                hasDeclineIntent = false,
+                hasHangUpIntent = true,
+                callType = 2,
+                showsChronometer = false,
+                notifWhenMs = 1_700_000_050_000L,
+                text = "",
+                subText = "",
+                nowMs = 1_700_000_062_000L,
+            ),
+        )
+        assertEquals("active", samsungActive.state)
+        assertEquals(1_700_000_050_000L, samsungActive.connectedAtMs)
+        assertEquals(12_000L, samsungActive.elapsedMs)
+
+        val answerJump = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = false,
+                hasDeclineIntent = false,
+                hasHangUpIntent = true,
+                callType = 2,
+                showsChronometer = false,
+                notifWhenMs = 1_700_000_007_000L,
+                text = "",
+                subText = "",
+                nowMs = 1_700_000_007_200L,
+                previousState = "active",
+                previousNotifWhenMs = 1_700_000_000_000L,
+                previousConnectedAtMs = 1_700_000_000_000L,
+            ),
+        )
+        assertEquals("active", answerJump.state)
+        assertEquals(1_700_000_007_000L, answerJump.connectedAtMs)
+        assertEquals(200L, answerJump.elapsedMs)
+
+        val steadyUpdate = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = false,
+                hasDeclineIntent = false,
+                hasHangUpIntent = true,
+                callType = 2,
+                showsChronometer = false,
+                notifWhenMs = 1_700_000_007_000L,
+                text = "",
+                subText = "",
+                nowMs = 1_700_000_020_000L,
+                previousState = "active",
+                previousNotifWhenMs = 1_700_000_007_000L,
+                previousConnectedAtMs = 1_700_000_007_000L,
+            ),
+        )
+        assertEquals(1_700_000_007_000L, steadyUpdate.connectedAtMs)
+        assertEquals(13_000L, steadyUpdate.elapsedMs)
     }
 }
 

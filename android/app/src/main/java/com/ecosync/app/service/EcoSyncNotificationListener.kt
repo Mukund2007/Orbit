@@ -17,6 +17,8 @@ import android.provider.ContactsContract
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.telecom.TelecomManager
+import android.telephony.TelephonyManager
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.protocol.EcoSyncProtocol
@@ -36,11 +38,14 @@ class EcoSyncNotificationListener : NotificationListenerService() {
 
     private data class CachedEntry(
         val sbnKey: String,
+        val packageName: String,
         val replyAction: Notification.Action?,
         val answerAction: PendingIntent?,
         val declineAction: PendingIntent?,
         val hangUpAction: PendingIntent?,
         val isCall: Boolean,
+        val callState: String?,
+        val notifWhenMs: Long?,
         val connectedAtMs: Long?,
     )
 
@@ -70,7 +75,7 @@ class EcoSyncNotificationListener : NotificationListenerService() {
         val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
             ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
 
-        val isCall = notif.category == Notification.CATEGORY_CALL
+        val isCall = notif.category == Notification.CATEGORY_CALL || isCallStyleNotification(extras)
         val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val isGroupSummary = (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
 
@@ -89,7 +94,8 @@ class EcoSyncNotificationListener : NotificationListenerService() {
         val notifId = NotificationSanitizer.hashKey(sbn.key)
         val replyAction = findReplyAction(notif)
 
-        val callDetails = if (isCall) extractCallDetails(notif, extras, cache[notifId]?.connectedAtMs) else null
+        val prevEntry = cache[notifId]
+        val callDetails = if (isCall) extractCallDetails(notif, extras, prevEntry) else null
         val displayTitle = if (isCall) resolveCallerDisplayName(extras, rawTitle) else rawTitle
 
         if (cache.size > 200) {
@@ -97,11 +103,14 @@ class EcoSyncNotificationListener : NotificationListenerService() {
         }
         cache[notifId] = CachedEntry(
             sbnKey = sbn.key,
+            packageName = sbn.packageName,
             replyAction = replyAction,
             answerAction = callDetails?.answerIntent,
             declineAction = callDetails?.declineIntent,
             hangUpAction = callDetails?.hangUpIntent,
             isCall = isCall,
+            callState = callDetails?.state,
+            notifWhenMs = notif.`when`.takeIf { it > 0L },
             connectedAtMs = callDetails?.connectedAtMs,
         )
 
@@ -118,6 +127,7 @@ class EcoSyncNotificationListener : NotificationListenerService() {
             isCall = isCall,
             callState = callDetails?.state,
             callConnectedAtMs = callDetails?.connectedAtMs,
+            callElapsedMs = callDetails?.elapsedMs,
         )
         service.sendMirroredNotification(payload)
     }
@@ -158,9 +168,23 @@ class EcoSyncNotificationListener : NotificationListenerService() {
         }
     }
 
+    fun onCellularCallIdle() {
+        val service = NotificationBridgeBus.serviceRef?.get() ?: return
+        val staleIds = cache.entries
+            .filter { it.value.isCall && CallActionRouter.isSystemDialerPackage(it.value.packageName) }
+            .map { it.key }
+        for (notifId in staleIds) {
+            if (cache.remove(notifId) != null) {
+                Log.d("EcoSync/Call", "Cellular call idle; dismissing stale call notifId=${notifId.take(8)}")
+                DiagnosticsLog.record("Call", "Phone state idle; syncing call end to Mac")
+                service.sendMirroredDismiss(notifId)
+            }
+        }
+    }
+
     @Suppress("DEPRECATION")
     @SuppressLint("MissingPermission")
-    fun handleCallAction(notifId: String, action: String): Boolean {
+    fun handleCallAction(notifId: String, action: String): Pair<Boolean, String?> {
         val entry = cache[notifId]
         val targetIntent = when (action) {
             "answer" -> entry?.answerAction
@@ -168,40 +192,94 @@ class EcoSyncNotificationListener : NotificationListenerService() {
             else -> null
         }
 
-        if (targetIntent != null) {
-            try {
-                sendPendingIntentAllowingBackground(targetIntent)
-                DiagnosticsLog.record("Call", "Sent CallStyle/action intent for $action")
-                return true
-            } catch (e: Exception) {
-                DiagnosticsLog.record("Call", "PendingIntent $action failed (${e.message}); trying TelecomManager")
+        val isActivityIntent = targetIntent != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            targetIntent.isActivity
+        val hasAnswerPerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ANSWER_PHONE_CALLS,
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasPhoneStatePerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_PHONE_STATE,
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val steps = CallActionRouter.planSteps(
+            packageName = entry?.packageName,
+            hasPendingIntent = targetIntent != null,
+            isActivityPendingIntent = isActivityIntent,
+            hasAnswerPhoneCallsPermission = hasAnswerPerm,
+        )
+        Log.d(
+            "EcoSync/Call",
+            "handleCallAction action=$action pkg=${entry?.packageName} hasIntent=${targetIntent != null} isActivity=$isActivityIntent answerPerm=$hasAnswerPerm steps=$steps",
+        )
+
+        if (steps.isEmpty()) {
+            val msg = if (!hasAnswerPerm) {
+                "Grant 'Answer phone calls' permission in EcoSync on your phone"
+            } else {
+                "No controllable call action available for $action"
             }
-        } else {
-            DiagnosticsLog.record("Call", "No PendingIntent for $action; trying TelecomManager")
+            DiagnosticsLog.record("Call", msg)
+            return false to msg
         }
 
-        // Fallback via TelecomManager when ANSWER_PHONE_CALLS runtime permission is granted
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED) {
-            val telecom = getSystemService(Context.TELECOM_SERVICE) as? TelecomManager ?: return false
-            return try {
-                if (action == "answer") {
-                    telecom.acceptRingingCall()
-                    DiagnosticsLog.record("Call", "Answered call via TelecomManager")
-                    true
-                } else if (action == "decline" || action == "end") {
-                    val ended = telecom.endCall()
-                    DiagnosticsLog.record("Call", "Ended call via TelecomManager=$ended")
-                    ended
-                } else {
-                    false
+        var lastError: String? = null
+        for (step in steps) {
+            when (step) {
+                CallActionStep.TELECOM_MANAGER -> {
+                    val telecom = getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+                    if (telecom == null) {
+                        lastError = "Telecom service unavailable"
+                        continue
+                    }
+                    try {
+                        if (action == "answer") {
+                            if (hasPhoneStatePerm) {
+                                val tm = getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                                if (tm?.callState == TelephonyManager.CALL_STATE_IDLE) {
+                                    lastError = "No ringing call on phone"
+                                    DiagnosticsLog.record("Call", lastError!!)
+                                    continue
+                                }
+                            }
+                            telecom.acceptRingingCall()
+                            Log.d("EcoSync/Call", "Answered call via TelecomManager")
+                            DiagnosticsLog.record("Call", "Answered call via TelecomManager")
+                            return true to null
+                        } else if (action == "decline" || action == "end") {
+                            val ended = telecom.endCall()
+                            Log.d("EcoSync/Call", "TelecomManager.endCall()=$ended")
+                            DiagnosticsLog.record("Call", "Ended call via TelecomManager=$ended")
+                            if (ended) {
+                                return true to null
+                            }
+                            lastError = "Phone rejected disconnect (TelecomManager.endCall=false)"
+                        }
+                    } catch (e: Exception) {
+                        lastError = "TelecomManager $action failed: ${e.message}"
+                        Log.w("EcoSync/Call", lastError!!, e)
+                        DiagnosticsLog.record("Call", lastError!!)
+                    }
                 }
-            } catch (e: Exception) {
-                DiagnosticsLog.record("Call", "TelecomManager $action failed: ${e.message}")
-                false
+
+                CallActionStep.PENDING_INTENT -> {
+                    val intent = targetIntent ?: continue
+                    try {
+                        sendPendingIntentAllowingBackground(intent)
+                        Log.d("EcoSync/Call", "Sent non-activity PendingIntent for $action")
+                        DiagnosticsLog.record("Call", "Sent call action intent for $action")
+                        return true to null
+                    } catch (e: Exception) {
+                        lastError = "PendingIntent $action failed: ${e.message}"
+                        Log.w("EcoSync/Call", lastError!!, e)
+                        DiagnosticsLog.record("Call", lastError!!)
+                    }
+                }
             }
         }
-        DiagnosticsLog.record("Call", "ANSWER_PHONE_CALLS permission missing for TelecomManager fallback")
-        return false
+        return false to (lastError ?: "Could not $action call on phone")
     }
 
     private fun sendPendingIntentAllowingBackground(pendingIntent: PendingIntent) {
@@ -218,20 +296,29 @@ class EcoSyncNotificationListener : NotificationListenerService() {
     private data class CallDetails(
         val state: String,
         val connectedAtMs: Long?,
+        val elapsedMs: Long?,
         val answerIntent: PendingIntent?,
         val declineIntent: PendingIntent?,
         val hangUpIntent: PendingIntent?,
     )
 
+    private fun isCallStyleNotification(extras: Bundle): Boolean {
+        val template = extras.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+        if (template.contains("CallStyle")) return true
+        return extras.containsKey(Notification.EXTRA_ANSWER_INTENT) ||
+            extras.containsKey(Notification.EXTRA_HANG_UP_INTENT) ||
+            extras.containsKey(Notification.EXTRA_DECLINE_INTENT)
+    }
+
     private fun extractCallDetails(
         notif: Notification,
         extras: Bundle,
-        previousConnectedAtMs: Long?,
+        previousEntry: CachedEntry?,
     ): CallDetails {
         // Check Android 12+ Notification.CallStyle extras first
         var answer = getParcelableCompat(extras, Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)
         var decline = getParcelableCompat(extras, Notification.EXTRA_DECLINE_INTENT, PendingIntent::class.java)
-        var hangUp = getParcelableCompat(extras, Notification.EXTRA_HANG_UP_INTENT, PendingIntent::class.java)
+        val hangUp = getParcelableCompat(extras, Notification.EXTRA_HANG_UP_INTENT, PendingIntent::class.java)
 
         // Fallback to Notification.Action buttons if CallStyle extras are absent
         if (answer == null && decline == null && hangUp == null) {
@@ -240,18 +327,33 @@ class EcoSyncNotificationListener : NotificationListenerService() {
             decline = d
         }
 
+        val callType = extras.getInt(Notification.EXTRA_CALL_TYPE, -1)
         val showsChronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false)
-        val isActive = hangUp != null || (showsChronometer && answer == null)
+        val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
+        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
 
-        val connectedAtMs = if (isActive) {
-            previousConnectedAtMs ?: if (showsChronometer && notif.`when` > 0L) notif.`when` else System.currentTimeMillis()
-        } else {
-            null
-        }
+        val timing = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = answer != null,
+                hasDeclineIntent = decline != null,
+                hasHangUpIntent = hangUp != null,
+                callType = callType,
+                showsChronometer = showsChronometer,
+                notifWhenMs = notif.`when`,
+                text = text,
+                subText = subText,
+                nowMs = System.currentTimeMillis(),
+                previousState = previousEntry?.callState,
+                previousNotifWhenMs = previousEntry?.notifWhenMs,
+                previousConnectedAtMs = previousEntry?.connectedAtMs,
+            ),
+        )
 
         return CallDetails(
-            state = if (isActive) "active" else "ringing",
-            connectedAtMs = connectedAtMs,
+            state = timing.state,
+            connectedAtMs = timing.connectedAtMs,
+            elapsedMs = timing.elapsedMs,
             answerIntent = answer,
             declineIntent = decline,
             hangUpIntent = hangUp,

@@ -1,5 +1,6 @@
 package com.ecosync.app.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -19,6 +20,8 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.ecosync.app.MainActivity
@@ -107,6 +110,8 @@ class EcoSyncService : Service() {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var wifiManager: WifiManager? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var telephonyManager: TelephonyManager? = null
+    private var callStateCallback: Any? = null
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val heartbeat = HeartbeatTracker(pingIntervalMs = 15_000L, pongTimeoutMs = 10_000L)
@@ -169,9 +174,11 @@ class EcoSyncService : Service() {
         )
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        telephonyManager = applicationContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
 
         createNotificationChannel()
         registerWifiCallback()
+        registerCallStateCallbackIfPermitted()
 
         val saved = store.loadPairedCredentials()
         if (saved != null) {
@@ -210,6 +217,7 @@ class EcoSyncService : Service() {
             connectivityManager.unregisterNetworkCallback(wifiCallback)
         } catch (_: Exception) {
         }
+        unregisterCallStateCallback()
         closeActiveSocket(1000, "service_destroyed")
         releaseWifiLock()
         NotificationBridgeBus.serviceRef = null
@@ -236,6 +244,10 @@ class EcoSyncService : Service() {
         } else {
             updateStatus(phase = ConnectionPhase.IDLE, detail = "Ready to pair")
         }
+    }
+
+    fun onPhonePermissionGranted() {
+        registerCallStateCallbackIfPermitted()
     }
 
     fun startQrPairing(qr: PairingQrPayload) {
@@ -641,9 +653,12 @@ class EcoSyncService : Service() {
 
                 "call_action" -> {
                     val callAction = CallActionPayload.fromJson(header.payload)
-                    val handled = NotificationBridgeBus.listenerRef?.get()
-                        ?.handleCallAction(callAction.notifId, callAction.action) ?: false
-                    DiagnosticsLog.record("Call", "Executed call action=${callAction.action} handled=$handled")
+                    val (ok, err) = NotificationBridgeBus.listenerRef?.get()
+                        ?.handleCallAction(callAction.notifId, callAction.action)
+                        ?: (false to "Notification listener not active")
+                    DiagnosticsLog.record("Call", "Executed call action=${callAction.action} ok=$ok err=${err ?: "none"}")
+                    EcoSyncLogger.logEnvelope("SEND", "call_action_result", if (ok) "ok" else "err")
+                    webSocket.send(EnvelopeBuilder.buildCallActionResult(callAction.notifId, callAction.action, ok, err))
                 }
             }
         } catch (e: Exception) {
@@ -777,6 +792,39 @@ class EcoSyncService : Service() {
             connectivityManager.registerNetworkCallback(req, wifiCallback)
         } catch (e: Exception) {
             DiagnosticsLog.record("Net", "registerNetworkCallback failed: ${e.message}")
+        }
+    }
+
+    private fun registerCallStateCallbackIfPermitted() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        if (callStateCallback != null) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            return
+        }
+        val tm = telephonyManager ?: return
+        try {
+            val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+                override fun onCallStateChanged(state: Int) {
+                    if (state == TelephonyManager.CALL_STATE_IDLE) {
+                        NotificationBridgeBus.listenerRef?.get()?.onCellularCallIdle()
+                    }
+                }
+            }
+            tm.registerTelephonyCallback(mainExecutor, cb)
+            callStateCallback = cb
+            DiagnosticsLog.record("Call", "Registered TelephonyCallback for call state sync")
+        } catch (e: Exception) {
+            DiagnosticsLog.record("Call", "TelephonyCallback registration failed: ${e.message}")
+        }
+    }
+
+    private fun unregisterCallStateCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val cb = callStateCallback as? TelephonyCallback ?: return
+        callStateCallback = null
+        try {
+            telephonyManager?.unregisterTelephonyCallback(cb)
+        } catch (_: Exception) {
         }
     }
 

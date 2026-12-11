@@ -162,6 +162,7 @@ data class NotifPostPayload(
     val isCall: Boolean,
     val callState: String? = null,
     val callConnectedAtMs: Long? = null,
+    val callElapsedMs: Long? = null,
 )
 
 data class NotifDismissPayload(
@@ -196,6 +197,13 @@ data class CallActionPayload(
         )
     }
 }
+
+data class CallActionResultPayload(
+    val notifId: String,
+    val action: String,
+    val ok: Boolean,
+    val error: String?,
+)
 
 object NotificationSanitizer {
     const val SELF_PACKAGE = "com.ecosync.app"
@@ -373,6 +381,7 @@ object EnvelopeBuilder {
             put("isCall", notif.isCall)
             if (notif.callState != null) put("callState", notif.callState)
             if (notif.callConnectedAtMs != null) put("callConnectedAtMs", notif.callConnectedAtMs)
+            if (notif.callElapsedMs != null) put("callElapsedMs", notif.callElapsedMs)
         }
         return wrap("notif_post", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }
@@ -392,6 +401,21 @@ object EnvelopeBuilder {
             if (error != null) put("error", error)
         }
         return wrap("notif_reply_result", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
+    }
+
+    fun buildCallActionResult(
+        notifId: String,
+        action: String,
+        ok: Boolean,
+        error: String? = null,
+    ): String {
+        val payload = JSONObject().apply {
+            put("notifId", notifId)
+            put("action", action)
+            put("ok", ok)
+            if (error != null) put("error", error)
+        }
+        return wrap("call_action_result", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }
 
     private fun wrap(type: String, payload: JSONObject, id: String, ts: Long): String {

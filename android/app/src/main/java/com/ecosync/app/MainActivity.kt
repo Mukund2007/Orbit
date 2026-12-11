@@ -165,6 +165,7 @@ private fun EcoSyncAppScreen(
     var hasNotifPerm by remember { mutableStateOf(checkNotifPermission(activity)) }
     var hasNotifAccess by remember { mutableStateOf(checkNotificationListenerEnabled(activity)) }
     var hasAnswerCallPerm by remember { mutableStateOf(checkAnswerCallPermission(activity)) }
+    var hasPhoneStatePerm by remember { mutableStateOf(checkPhoneStatePermission(activity)) }
     var hasContactsPerm by remember { mutableStateOf(checkContactsPermission(activity)) }
     var isBatteryExempt by remember { mutableStateOf(checkBatteryExemption(activity)) }
     var qrError by remember { mutableStateOf<String?>(null) }
@@ -190,7 +191,11 @@ private fun EcoSyncAppScreen(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { results ->
         hasAnswerCallPerm = results[Manifest.permission.ANSWER_PHONE_CALLS] ?: checkAnswerCallPermission(activity)
+        hasPhoneStatePerm = results[Manifest.permission.READ_PHONE_STATE] ?: checkPhoneStatePermission(activity)
         hasContactsPerm = results[Manifest.permission.READ_CONTACTS] ?: checkContactsPermission(activity)
+        if (hasPhoneStatePerm) {
+            service?.onPhonePermissionGranted()
+        }
     }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
@@ -209,6 +214,7 @@ private fun EcoSyncAppScreen(
                 hasNotifPerm = checkNotifPermission(activity)
                 hasNotifAccess = checkNotificationListenerEnabled(activity)
                 hasAnswerCallPerm = checkAnswerCallPermission(activity)
+                hasPhoneStatePerm = checkPhoneStatePermission(activity)
                 hasContactsPerm = checkContactsPermission(activity)
                 isBatteryExempt = checkBatteryExemption(activity)
                 if (hasLocalNetPerm && snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
@@ -332,6 +338,7 @@ private fun EcoSyncAppScreen(
                         hasLocalNetPerm = hasLocalNetPerm,
                         hasNotifAccess = hasNotifAccess,
                         hasAnswerCallPerm = hasAnswerCallPerm,
+                        hasPhoneStatePerm = hasPhoneStatePerm,
                         hasContactsPerm = hasContactsPerm,
                         isBatteryExempt = isBatteryExempt,
                         onGrantPermission = { showLocalNetRationale = true },
@@ -341,6 +348,7 @@ private fun EcoSyncAppScreen(
                             callPermLauncher.launch(
                                 arrayOf(
                                     Manifest.permission.ANSWER_PHONE_CALLS,
+                                    Manifest.permission.READ_PHONE_STATE,
                                     Manifest.permission.READ_CONTACTS,
                                 ),
                             )
@@ -528,6 +536,7 @@ private fun StatusScreen(
     hasLocalNetPerm: Boolean,
     hasNotifAccess: Boolean,
     hasAnswerCallPerm: Boolean,
+    hasPhoneStatePerm: Boolean,
     hasContactsPerm: Boolean,
     isBatteryExempt: Boolean,
     onGrantPermission: () -> Unit,
@@ -653,7 +662,7 @@ private fun StatusScreen(
         }
 
         // Attention / Permissions Card (only visible if something needs action)
-        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || !hasNotifAccess || !isBatteryExempt || !hasAnswerCallPerm || !hasContactsPerm) {
+        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || !hasNotifAccess || !isBatteryExempt || !hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm) {
             OutlinedCard(
                 shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -693,12 +702,12 @@ private fun StatusScreen(
                         }
                     }
 
-                    if (!hasAnswerCallPerm || !hasContactsPerm) {
+                    if (!hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm) {
                         OutlinedButton(
                             onClick = onRequestAnswerCallPerm,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Allow Call Answer & Contact Names")
+                            Text("Allow Call Controls & Contact Names")
                         }
                     }
 
@@ -1029,6 +1038,13 @@ private fun checkAnswerCallPermission(context: Context): Boolean {
     return ContextCompat.checkSelfPermission(
         context,
         Manifest.permission.ANSWER_PHONE_CALLS,
+    ) == PackageManager.PERMISSION_GRANTED
+}
+
+private fun checkPhoneStatePermission(context: Context): Boolean {
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.READ_PHONE_STATE,
     ) == PackageManager.PERMISSION_GRANTED
 }
 
