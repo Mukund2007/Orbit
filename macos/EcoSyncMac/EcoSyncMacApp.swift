@@ -106,7 +106,22 @@ private struct MenuBarContentView: View {
             if appState.boundPort > 0 {
                 Text("Port: \(String(appState.boundPort))")
             }
+            if let tx = appState.transferProgress, tx.totalBytes > 0 {
+                let pct = Int((Double(tx.bytesTransferred) / Double(tx.totalBytes)) * 100.0)
+                Text("\(tx.isOutbound ? "Sending" : "Receiving") \(tx.fileName) (\(pct)%)")
+            } else if let lastFile = appState.lastReceivedFileName {
+                Text("Last file: \(lastFile)")
+            }
         }
+
+        Divider()
+
+        Button("Send File…") {
+            appState.pickAndSendFile()
+        }
+        .disabled(!appState.isConnected)
+
+        Toggle("Auto-Sync Clipboard", isOn: $appState.autoSyncClipboard)
 
         Divider()
 

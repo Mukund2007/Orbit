@@ -6,6 +6,9 @@ enum EcoSyncProtocol {
     static let preferredPort: UInt16 = 8765
     static let heartbeatIntervalMs = 15_000
     static let serverIdleTimeoutSeconds: TimeInterval = 35.0
+    static let maxClipboardBytes = 49_152
+    static let maxFileChunkBytes = 49_152
+    static let maxFileSizeBytes: Int64 = 524_288_000
 }
 
 enum MessageType: String, Codable {
@@ -15,6 +18,11 @@ enum MessageType: String, Codable {
     case pong
     case error
     case unpair
+    case clipSet = "clip_set"
+    case fileOffer = "file_offer"
+    case fileAccept = "file_accept"
+    case fileReject = "file_reject"
+    case fileComplete = "file_complete"
 }
 
 struct EnvelopeHeader: Decodable {
@@ -83,4 +91,75 @@ struct PairingQRPayload: Codable {
     let port: UInt16
     let certFingerprint: String
     let pairToken: String
+}
+
+// MARK: - Phase 2 Payloads
+
+struct ClipSetPayload: Codable {
+    let mimeType: String
+    let text: String
+    let sha256: String
+    let originDeviceId: String
+}
+
+struct FileOfferPayload: Codable {
+    let transferId: String
+    let fileName: String
+    let sizeBytes: Int64
+    let mimeType: String
+    let sha256: String
+}
+
+struct FileAcceptPayload: Codable {
+    let transferId: String
+}
+
+struct FileRejectPayload: Codable, Error {
+    let transferId: String
+    let reason: String
+}
+
+struct FileCompletePayload: Codable {
+    let transferId: String
+    let sha256: String
+    let ok: Bool
+}
+
+enum BinaryChunkCodec {
+    static let headerSize = 24 // 16-byte UUID + 8-byte UInt64 big-endian offset
+
+    static func encode(transferId: UUID, offset: UInt64, chunk: Data) -> Data {
+        var data = Data(capacity: headerSize + chunk.count)
+        withUnsafeBytes(of: transferId.uuid) { data.append(contentsOf: $0) }
+        var beOffset = offset.bigEndian
+        withUnsafeBytes(of: &beOffset) { data.append(contentsOf: $0) }
+        data.append(chunk)
+        return data
+    }
+
+    static func decode(_ data: Data) -> (transferId: UUID, offset: UInt64, chunk: Data)? {
+        guard data.count >= headerSize else { return nil }
+        let uuidBytes = data.prefix(16)
+        let uuid = uuidBytes.withUnsafeBytes { ptr -> UUID in
+            let raw = ptr.load(as: uuid_t.self)
+            return UUID(uuid: raw)
+        }
+        let offset = data[16..<24].withUnsafeBytes { ptr -> UInt64 in
+            var val: UInt64 = 0
+            _ = withUnsafeMutableBytes(of: &val) { ptr.copyBytes(to: $0) }
+            return UInt64(bigEndian: val)
+        }
+        let chunk = data.subdata(in: 24..<data.count)
+        return (uuid, offset, chunk)
+    }
+
+    static func sanitizeFileName(_ raw: String) -> String {
+        let base = URL(fileURLWithPath: raw).lastPathComponent
+        let cleaned = base.replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "ecosync_file_\(Int(Date().timeIntervalSince1970))"
+        }
+        return cleaned
+    }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import AppKit
+import UniformTypeIdentifiers
 
 @Observable
 @MainActor
@@ -19,8 +20,16 @@ final class AppState {
     var isPairWindowOpen: Bool = false
     var recentEvents: [EcoSyncLogEntry] = []
 
+    var autoSyncClipboard: Bool = true {
+        didSet { clipboardMonitor?.isEnabled = autoSyncClipboard }
+    }
+    var transferProgress: FileTransferProgress?
+    var lastReceivedFileName: String?
+
     private var server: EcoSyncServer?
     private var pairingStore: PairingStore?
+    private var clipboardMonitor: ClipboardMonitor?
+    private var fileTransferManager: FileTransferManager?
     private var certFingerprint: String = ""
     private var countdownTimer: Timer?
 
@@ -42,19 +51,50 @@ final class AppState {
             self.pairingStore = store
             self.pairedDeviceName = store.pairedDevice?.deviceName
 
+            let ftm = FileTransferManager()
+            ftm.onProgress = { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    self?.transferProgress = progress
+                }
+            }
+            ftm.onFileReceived = { [weak self] url in
+                Task { @MainActor [weak self] in
+                    self?.lastReceivedFileName = url.lastPathComponent
+                }
+            }
+            self.fileTransferManager = ftm
+
+            let clip = ClipboardMonitor(selfDeviceId: store.macDeviceId)
+            clip.isEnabled = autoSyncClipboard
+            self.clipboardMonitor = clip
+
             let srv = EcoSyncServer(
                 identity: bundle.identity,
                 fingerprint: bundle.fingerprint,
-                pairingStore: store
+                pairingStore: store,
+                fileTransferManager: ftm
             )
+            clip.onLocalClipboardChanged = { [weak srv] payload in
+                srv?.sendClip(payload)
+            }
+            srv.onClipReceived = { [weak clip] payload in
+                Task { @MainActor in
+                    _ = clip?.applyRemoteClipboard(payload)
+                }
+            }
             srv.onConnectionStateChange = { [weak self] connected, deviceName in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.isConnected = connected
                     self.connectedDeviceName = deviceName
                     self.pairedDeviceName = self.pairingStore?.pairedDevice?.deviceName
-                    if connected && self.isPairWindowOpen {
-                        self.endPairingSession(reason: "paired")
+                    if connected {
+                        self.clipboardMonitor?.start()
+                        if self.isPairWindowOpen {
+                            self.endPairingSession(reason: "paired")
+                        }
+                    } else {
+                        self.clipboardMonitor?.stop()
                     }
                 }
             }
@@ -114,10 +154,29 @@ final class AppState {
     }
 
     func unpair() {
+        clipboardMonitor?.stop()
         server?.unpairConnectedClient()
         isConnected = false
         connectedDeviceName = nil
         pairedDeviceName = nil
+        transferProgress = nil
+    }
+
+    func pickAndSendFile() {
+        guard isConnected, let server else { return }
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.prompt = "Send to Android"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try server.sendFile(url: url)
+            } catch {
+                EcoSyncLogger.log("File", "Failed to prepare file: \(error.localizedDescription)")
+            }
+        }
     }
 
     private func startCountdown() {

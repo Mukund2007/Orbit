@@ -539,6 +539,105 @@ final class EcoSyncServerTests: XCTestCase {
         let t2 = store.openPairingWindow()
         XCTAssertNotEqual(t1, t2)
     }
+
+    // MARK: - Phase 2 Tests (Clipboard & File Transfer)
+
+    func testBinaryChunkCodecRoundTripAndSanitization() {
+        let id = UUID()
+        let payload = Data("hello-chunk-bytes".utf8)
+        let encoded = BinaryChunkCodec.encode(transferId: id, offset: 98_304, chunk: payload)
+        let decoded = BinaryChunkCodec.decode(encoded)
+        XCTAssertEqual(decoded?.transferId, id)
+        XCTAssertEqual(decoded?.offset, 98_304)
+        XCTAssertEqual(decoded?.chunk, payload)
+        XCTAssertEqual(BinaryChunkCodec.sanitizeFileName("../../evil/photo.jpg"), "photo.jpg")
+    }
+
+    func testClipSetSyncAndLoopPrevention() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        var receivedClips: [ClipSetPayload] = []
+        server.onClipReceived = { receivedClips.append($0) }
+
+        let (client, _) = try await pairClient(server: server, store: store)
+        let text = "Hello from Galaxy S23"
+        let sha = ClipboardMonitor.sha256Hex(Data(text.utf8))
+        let clip = ClipSetPayload(mimeType: "text/plain", text: text, sha256: sha, originDeviceId: "android-1")
+        try await client.send(Envelope(type: .clipSet, payload: clip))
+
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(receivedClips.count, 1)
+        XCTAssertEqual(receivedClips.first?.text, text)
+
+        // Loop prevention: self-originated clip must be ignored
+        let selfClip = ClipSetPayload(mimeType: "text/plain", text: text, sha256: sha, originDeviceId: store.macDeviceId)
+        await MainActor.run {
+            let monitor = ClipboardMonitor(selfDeviceId: store.macDeviceId)
+            XCTAssertFalse(monitor.applyRemoteClipboard(selfClip))
+        }
+        client.close()
+    }
+
+    func testInboundFileTransferOfferChunksAndSha256Verification() async throws {
+        let tempDest = FileManager.default.temporaryDirectory.appendingPathComponent("ecosync_test_dest_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDest) }
+
+        let store = makeStore()
+        let ftm = FileTransferManager(destinationDir: tempDest)
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            fileTransferManager: ftm,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let (client, _) = try await pairClient(server: server, store: store)
+
+        // 120 KB payload split into 48 KB chunks
+        let fileData = Data((0..<122_880).map { UInt8($0 & 0xFF) })
+        let expectedSha = ClipboardMonitor.sha256Hex(fileData)
+        let transferId = UUID()
+
+        try await client.send(Envelope(type: .fileOffer, payload: FileOfferPayload(
+            transferId: transferId.uuidString.lowercased(),
+            fileName: "sample.bin",
+            sizeBytes: Int64(fileData.count),
+            mimeType: "application/octet-stream",
+            sha256: expectedSha
+        )))
+        let accept: Envelope<FileAcceptPayload> = try await client.receive(Envelope<FileAcceptPayload>.self)
+        XCTAssertEqual(accept.type, .fileAccept)
+
+        var offset = 0
+        while offset < fileData.count {
+            let end = min(offset + EcoSyncProtocol.maxFileChunkBytes, fileData.count)
+            let frame = BinaryChunkCodec.encode(transferId: transferId, offset: UInt64(offset), chunk: fileData[offset..<end])
+            try await client.sendBinary(frame)
+            offset = end
+        }
+
+        try await client.send(Envelope(type: .fileComplete, payload: FileCompletePayload(
+            transferId: transferId.uuidString.lowercased(),
+            sha256: expectedSha,
+            ok: true
+        )))
+
+        try await Task.sleep(nanoseconds: 250_000_000)
+        let savedFile = tempDest.appendingPathComponent("sample.bin")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: savedFile.path))
+        let savedBytes = try Data(contentsOf: savedFile)
+        XCTAssertEqual(savedBytes, fileData)
+        client.close()
+    }
 }
 
 // MARK: - Test Loopback Client
@@ -605,6 +704,16 @@ private final class LoopbackClient {
     func sendRaw(_ data: Data) async throws {
         let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
         let ctx = NWConnection.ContentContext(identifier: "ws-text", metadata: [metadata])
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            conn.send(content: data, contentContext: ctx, isComplete: true, completion: .contentProcessed { err in
+                if let err { cont.resume(throwing: err) } else { cont.resume() }
+            })
+        }
+    }
+
+    func sendBinary(_ data: Data) async throws {
+        let metadata = NWProtocolWebSocket.Metadata(opcode: .binary)
+        let ctx = NWConnection.ContentContext(identifier: "ws-binary", metadata: [metadata])
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             conn.send(content: data, contentContext: ctx, isComplete: true, completion: .contentProcessed { err in
                 if let err { cont.resume(throwing: err) } else { cont.resume() }

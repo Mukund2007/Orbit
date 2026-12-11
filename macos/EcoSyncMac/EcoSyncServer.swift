@@ -18,6 +18,7 @@ final class EcoSyncServer: @unchecked Sendable {
     private let identity: SecIdentity
     let fingerprint: String
     let pairingStore: PairingStore
+    let fileTransferManager: FileTransferManager
     private let config: Configuration
 
     private let queue = DispatchQueue(label: "com.ecosync.mac.server")
@@ -38,16 +39,19 @@ final class EcoSyncServer: @unchecked Sendable {
     private(set) var restartCount: Int = 0
     var onConnectionStateChange: ((Bool, String?) -> Void)?
     var onBoundPortChange: ((UInt16) -> Void)?
+    var onClipReceived: ((ClipSetPayload) -> Void)?
 
     init(
         identity: SecIdentity,
         fingerprint: String,
         pairingStore: PairingStore,
+        fileTransferManager: FileTransferManager = FileTransferManager(),
         config: Configuration = Configuration()
     ) {
         self.identity = identity
         self.fingerprint = fingerprint
         self.pairingStore = pairingStore
+        self.fileTransferManager = fileTransferManager
         self.config = config
     }
 
@@ -138,10 +142,32 @@ final class EcoSyncServer: @unchecked Sendable {
             guard let self else { return }
             let sessions = Array(self.activeConnections.values)
             self.pairingStore.unpair()
+            self.fileTransferManager.cancelAll()
             for session in sessions where session.isAuthenticated {
                 session.sendUnpairAndClose(reason: "user_requested")
             }
             self.onConnectionStateChange?(false, nil)
+        }
+    }
+
+    func sendClip(_ payload: ClipSetPayload) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for session in self.activeConnections.values where session.isAuthenticated {
+                session.sendEnvelope(Envelope(type: .clipSet, payload: payload))
+            }
+        }
+    }
+
+    func sendFile(url: URL) throws {
+        let offer = try fileTransferManager.prepareOutbound(fileURL: url)
+        queue.async { [weak self] in
+            guard let self else { return }
+            guard let session = self.activeConnections.values.first(where: { $0.isAuthenticated }) else {
+                self.fileTransferManager.cancelOutbound(transferId: offer.transferId)
+                return
+            }
+            session.sendEnvelope(Envelope(type: .fileOffer, payload: offer))
         }
     }
 
@@ -301,6 +327,7 @@ final class EcoSyncServer: @unchecked Sendable {
             connection: conn,
             queue: queue,
             pairingStore: pairingStore,
+            fileTransferManager: fileTransferManager,
             idleTimeout: config.idleTimeout,
             helloTimeout: config.helloTimeout,
             maxMessageBytes: config.maxMessageBytes,
@@ -308,9 +335,13 @@ final class EcoSyncServer: @unchecked Sendable {
             onAuthenticated: { [weak self] deviceName in
                 self?.onConnectionStateChange?(true, deviceName)
             },
+            onClipReceived: { [weak self] payload in
+                self?.onClipReceived?(payload)
+            },
             onClosed: { [weak self] sessionId, wasAuth in
                 self?.activeConnections.removeValue(forKey: sessionId)
                 if wasAuth {
+                    self?.fileTransferManager.cancelAll()
                     self?.onConnectionStateChange?(false, nil)
                 }
             }
@@ -327,11 +358,13 @@ private final class ClientSession {
     let identifier: ObjectIdentifier
     private let queue: DispatchQueue
     private let pairingStore: PairingStore
+    private let fileTransferManager: FileTransferManager
     private let idleTimeout: TimeInterval
     private let helloTimeout: TimeInterval
     private let maxMessageBytes: Int
     private let logInboundDetails: Bool
     private let onAuthenticated: (String) -> Void
+    private let onClipReceived: (ClipSetPayload) -> Void
     private let onClosed: (ObjectIdentifier, Bool) -> Void
 
     private var idleTimer: DispatchSourceTimer?
@@ -343,22 +376,26 @@ private final class ClientSession {
         connection: NWConnection,
         queue: DispatchQueue,
         pairingStore: PairingStore,
+        fileTransferManager: FileTransferManager,
         idleTimeout: TimeInterval,
         helloTimeout: TimeInterval,
         maxMessageBytes: Int,
         logInboundDetails: Bool,
         onAuthenticated: @escaping (String) -> Void,
+        onClipReceived: @escaping (ClipSetPayload) -> Void,
         onClosed: @escaping (ObjectIdentifier, Bool) -> Void
     ) {
         self.connection = connection
         self.identifier = ObjectIdentifier(connection)
         self.queue = queue
         self.pairingStore = pairingStore
+        self.fileTransferManager = fileTransferManager
         self.idleTimeout = idleTimeout
         self.helloTimeout = helloTimeout
         self.maxMessageBytes = maxMessageBytes
         self.logInboundDetails = logInboundDetails
         self.onAuthenticated = onAuthenticated
+        self.onClipReceived = onClipReceived
         self.onClosed = onClosed
     }
 
@@ -439,7 +476,7 @@ private final class ClientSession {
     }
 
     private func receiveLoop() {
-        connection.receiveMessage { [weak self] data, _, _, error in
+        connection.receiveMessage { [weak self] data, context, _, error in
             guard let self, !self.isClosed else { return }
             if let error {
                 EcoSyncLogger.log("Server", "Receive error endpoint=\(self.connection.endpoint) error=\(error)")
@@ -448,12 +485,29 @@ private final class ClientSession {
             }
             if let data, !data.isEmpty {
                 self.resetIdleTimer()
-                self.handleFrame(data)
+                let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+                if wsMeta?.opcode == .binary {
+                    self.handleBinaryFrame(data)
+                } else {
+                    self.handleFrame(data)
+                }
             }
             if !self.isClosed {
                 self.receiveLoop()
             }
         }
+    }
+
+    private func handleBinaryFrame(_ data: Data) {
+        guard isAuthenticated else {
+            sendError(code: "UNAUTHORIZED", message: "Authenticate with hello first", fatal: true)
+            return
+        }
+        guard data.count <= maxMessageBytes else {
+            sendError(code: "MESSAGE_TOO_LARGE", message: "Binary chunk exceeds 64 KB limit", fatal: true)
+            return
+        }
+        fileTransferManager.handleBinaryChunk(data)
     }
 
     private func handleFrame(_ data: Data) {
@@ -511,6 +565,68 @@ private final class ClientSession {
             pairingStore.unpair()
             close()
 
+        case .clipSet:
+            guard isAuthenticated else {
+                sendError(code: "UNAUTHORIZED", message: "Authenticate with hello first", fatal: true)
+                return
+            }
+            guard let env = try? decoder.decode(Envelope<ClipSetPayload>.self, from: data) else {
+                sendError(code: "BAD_ENVELOPE", message: "Invalid clip_set payload", fatal: false)
+                return
+            }
+            onClipReceived(env.payload)
+
+        case .fileOffer:
+            guard isAuthenticated else {
+                sendError(code: "UNAUTHORIZED", message: "Authenticate with hello first", fatal: true)
+                return
+            }
+            guard let env = try? decoder.decode(Envelope<FileOfferPayload>.self, from: data) else {
+                sendError(code: "BAD_ENVELOPE", message: "Invalid file_offer payload", fatal: false)
+                return
+            }
+            switch fileTransferManager.handleOffer(env.payload) {
+            case .success(let accept):
+                sendEnvelope(Envelope(type: .fileAccept, payload: accept))
+            case .failure(let reject):
+                sendEnvelope(Envelope(type: .fileReject, payload: reject))
+            }
+
+        case .fileAccept:
+            guard isAuthenticated else {
+                sendError(code: "UNAUTHORIZED", message: "Authenticate with hello first", fatal: true)
+                return
+            }
+            guard let env = try? decoder.decode(Envelope<FileAcceptPayload>.self, from: data) else {
+                sendError(code: "BAD_ENVELOPE", message: "Invalid file_accept payload", fatal: false)
+                return
+            }
+            let transferId = env.payload.transferId
+            Task { [weak self] in
+                guard let self else { return }
+                await self.fileTransferManager.streamOutbound(
+                    transferId: transferId,
+                    sendBinary: { [weak self] frame in
+                        try await self?.sendBinary(frame)
+                    },
+                    sendComplete: { [weak self] complete in
+                        self?.sendEnvelope(Envelope(type: .fileComplete, payload: complete))
+                    }
+                )
+            }
+
+        case .fileReject:
+            guard isAuthenticated else { return }
+            if let env = try? decoder.decode(Envelope<FileRejectPayload>.self, from: data) {
+                fileTransferManager.cancelOutbound(transferId: env.payload.transferId)
+            }
+
+        case .fileComplete:
+            guard isAuthenticated else { return }
+            if let env = try? decoder.decode(Envelope<FileCompletePayload>.self, from: data) {
+                _ = fileTransferManager.handleComplete(env.payload)
+            }
+
         case .pairOk, .pong, .error:
             sendError(code: "BAD_ENVELOPE", message: "Unexpected message type \(header.type)", fatal: false)
         }
@@ -566,7 +682,7 @@ private final class ClientSession {
         }
     }
 
-    private func sendEnvelope<P: Codable>(_ envelope: Envelope<P>, completion: (() -> Void)? = nil) {
+    func sendEnvelope<P: Codable>(_ envelope: Envelope<P>, completion: (() -> Void)? = nil) {
         guard let data = try? JSONEncoder().encode(envelope) else {
             completion?()
             return
@@ -581,5 +697,19 @@ private final class ClientSession {
             }
             completion?()
         })
+    }
+
+    private func sendBinary(_ data: Data) async throws {
+        let metadata = NWProtocolWebSocket.Metadata(opcode: .binary)
+        let ctx = NWConnection.ContentContext(identifier: "ws-binary", metadata: [metadata])
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            connection.send(content: data, contentContext: ctx, isComplete: true, completion: .contentProcessed { err in
+                if let err {
+                    cont.resume(throwing: err)
+                } else {
+                    cont.resume()
+                }
+            })
+        }
     }
 }
