@@ -30,6 +30,31 @@ final class AppState {
         static let networkAdapter = "ecosync.networkAdapter"
         static let autoConnectWifi = "ecosync.autoConnectWifi"
         static let autoSwitchNearby = "ecosync.autoSwitchNearby"
+        static let fallbackMdns = "ecosync.fallbackMdns"
+        static let suppressFailedMessages = "ecosync.suppressFailedMessages"
+        static let autoOpenSharedLinks = "ecosync.autoOpenSharedLinks"
+        static let syncBatteryAndSound = "ecosync.syncBatteryAndSound"
+        static let syncPhoneWallpaper = "ecosync.syncPhoneWallpaper"
+    }
+
+    var fallbackMdns: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.fallbackMdns) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(fallbackMdns, forKey: DefaultsKey.fallbackMdns) }
+    }
+
+    var suppressFailedMessages: Bool = UserDefaults.standard.bool(forKey: DefaultsKey.suppressFailedMessages) {
+        didSet { UserDefaults.standard.set(suppressFailedMessages, forKey: DefaultsKey.suppressFailedMessages) }
+    }
+
+    var autoOpenSharedLinks: Bool = UserDefaults.standard.bool(forKey: DefaultsKey.autoOpenSharedLinks) {
+        didSet { UserDefaults.standard.set(autoOpenSharedLinks, forKey: DefaultsKey.autoOpenSharedLinks) }
+    }
+
+    var syncBatteryAndSound: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.syncBatteryAndSound) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(syncBatteryAndSound, forKey: DefaultsKey.syncBatteryAndSound) }
+    }
+
+    var syncPhoneWallpaper: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.syncPhoneWallpaper) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(syncPhoneWallpaper, forKey: DefaultsKey.syncPhoneWallpaper) }
     }
 
     var connectionMode: String = UserDefaults.standard.string(forKey: DefaultsKey.connectionMode) ?? "network" {

@@ -1022,26 +1022,70 @@ struct MainCompanionView: View {
     }
 
     private var syncSettingsPane: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("Sync & Device")
-                .font(.headline)
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Label("Connection & Discovery", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    openPairWindow()
+                } label: {
+                    Label("New device?", systemImage: "qrcode")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!appState.isListenerReady)
+            }
 
-            VStack(alignment: .leading, spacing: 12) {
-                Toggle("Auto-Sync Mac Clipboard", isOn: $appState.autoSyncClipboard)
-                    .toggleStyle(.switch)
-
+            VStack(spacing: 12) {
+                HStack {
+                    Label("Phone name", systemImage: "iphone")
+                    Spacer()
+                    TextField("Custom Phone Name", text: $appState.customPhoneName)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 190)
+                    if !appState.customPhoneName.isEmpty {
+                        Button("Reset") { appState.customPhoneName = "" }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                }
                 Divider()
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Phone Display Name")
-                        .font(.subheadline.weight(.medium))
-                    HStack(spacing: 8) {
-                        TextField("Custom Phone Name (e.g. Mukund's S23)", text: $appState.customPhoneName)
-                            .textFieldStyle(.roundedBorder)
-                        if !appState.customPhoneName.isEmpty {
-                            Button("Reset") { appState.customPhoneName = "" }
-                                .buttonStyle(.bordered)
+                HStack {
+                    Label("Fallback to mDNS (_ecosync._tcp)", systemImage: "bonjour")
+                    Spacer()
+                    Toggle("", isOn: $appState.fallbackMdns)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                Divider()
+                HStack {
+                    Label("Auto-reconnect on Wi-Fi", systemImage: "wifi")
+                    Spacer()
+                    Toggle("", isOn: $appState.autoConnectWifi)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                Divider()
+                HStack {
+                    Label("Suppress failed messages", systemImage: "bell.slash")
+                    Spacer()
+                    Toggle("", isOn: $appState.suppressFailedMessages)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                if appState.pairedDeviceName != nil || appState.isConnected {
+                    Divider()
+                    HStack {
+                        Label("Paired device", systemImage: "link")
+                        Spacer()
+                        Button("Unpair Device", role: .destructive) {
+                            appState.unpair()
                         }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .controlSize(.small)
                     }
                 }
             }
@@ -1049,23 +1093,76 @@ struct MainCompanionView: View {
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
 
-            HStack {
-                Button("Pair Device…") {
-                    openPairWindow()
+            Label("Clipboard Sync", systemImage: "doc.on.clipboard")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 12) {
+                HStack {
+                    Label("Sync clipboard", systemImage: "doc.on.clipboard")
+                    Spacer()
+                    Toggle("", isOn: $appState.autoSyncClipboard)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!appState.isListenerReady)
-
-                Spacer()
-
-                if appState.pairedDeviceName != nil || appState.isConnected {
-                    Button("Unpair Device") {
-                        appState.unpair()
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.red)
+                Divider()
+                HStack {
+                    Label("Auto-open shared links", systemImage: "link")
+                    Spacer()
+                    Toggle("", isOn: $appState.autoOpenSharedLinks)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
                 }
             }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+            Label("Device & Wallpaper", systemImage: "battery.100percent")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 12) {
+                HStack {
+                    Label("Sync battery & sound state", systemImage: "speaker.wave.2")
+                    Spacer()
+                    Toggle("", isOn: $appState.syncBatteryAndSound)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                Divider()
+                HStack {
+                    Label("Show phone wallpaper", systemImage: "photo")
+                    Spacer()
+                    Toggle("", isOn: $appState.syncPhoneWallpaper)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+            Label("Remote Controls", systemImage: "slider.horizontal.3")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            HStack {
+                Label("Accessibility permission", systemImage: "hand.raised")
+                Spacer()
+                Button {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Label("Configure", systemImage: "gearshape")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
         }
     }
 
