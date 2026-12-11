@@ -18,11 +18,14 @@
   "timestampMs": 1733550000000,
   "canReply": true,
   "replyLabel": "Reply",
-  "isCall": false
+  "isCall": false,
+  "callState": "ringing | active | null",
+  "callConnectedAtMs": 1733550005000
 }
 ```
 - `title` is capped at 256 characters; `text` is capped at 2,048 characters (keeping total envelope well under 64 KB).
-- `isCall`: `true` when `Notification.CATEGORY_CALL` is detected and Answer/Decline actions are available.
+- `isCall`: `true` when `Notification.CATEGORY_CALL` is detected and Answer/Decline/Hang-up actions are available.
+- `callState`: `"ringing"` (show Answer/Decline) or `"active"` (show live ticking call duration from `callConnectedAtMs` + End Call).
 - **Privacy / Logging:** Never log `title`, `text`, or `replyText`; log only `type`, `id`, and `packageName`.
 
 ### 1.2 `notif_dismiss` (Android ↔ Mac)

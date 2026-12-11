@@ -142,8 +142,36 @@ struct NotifPostPayload: Codable, Identifiable, Equatable {
     let canReply: Bool
     let replyLabel: String?
     let isCall: Bool
+    let callState: String?
+    let callConnectedAtMs: Int64?
 
     var id: String { notifId }
+
+    init(
+        notifId: String,
+        packageName: String,
+        appName: String,
+        title: String,
+        text: String,
+        timestampMs: Int64,
+        canReply: Bool,
+        replyLabel: String?,
+        isCall: Bool,
+        callState: String? = nil,
+        callConnectedAtMs: Int64? = nil
+    ) {
+        self.notifId = notifId
+        self.packageName = packageName
+        self.appName = appName
+        self.title = title
+        self.text = text
+        self.timestampMs = timestampMs
+        self.canReply = canReply
+        self.replyLabel = replyLabel
+        self.isCall = isCall
+        self.callState = callState
+        self.callConnectedAtMs = callConnectedAtMs
+    }
 }
 
 struct NotifDismissPayload: Codable, Equatable {

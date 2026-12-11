@@ -129,31 +129,48 @@ private struct MenuBarPopoverView: View {
             .padding(10)
             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
 
-            // Active Incoming Call Card
+            // Active Incoming / Ongoing Call Card
             if let call = appState.activeCall {
                 HStack(spacing: 10) {
-                    Image(systemName: "phone.arrow.down.left.fill")
+                    Image(systemName: call.callState == "active" ? "phone.fill" : "phone.arrow.down.left.fill")
                         .foregroundStyle(.green)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(call.title.isEmpty ? "Incoming Call" : call.title)
                             .font(.subheadline.weight(.semibold))
-                        Text(call.appName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if call.callState == "active", let connectedAt = call.callConnectedAtMs {
+                            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                Text("\(call.appName) · \(CallDurationFormatter.format(since: connectedAt, now: context.date))")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.green)
+                            }
+                        } else {
+                            Text(call.callState == "connecting" ? "Connecting…" : call.appName)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
-                    Button("Answer") {
-                        appState.sendCallAction(notifId: call.notifId, action: "answer")
+                    if call.callState == "active" || call.callState == "connecting" {
+                        Button("End") {
+                            appState.sendCallAction(notifId: call.notifId, action: "decline")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.small)
+                    } else {
+                        Button("Answer") {
+                            appState.sendCallAction(notifId: call.notifId, action: "answer")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .controlSize(.small)
+                        Button("Decline") {
+                            appState.sendCallAction(notifId: call.notifId, action: "decline")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.small)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .controlSize(.small)
-                    Button("Decline") {
-                        appState.sendCallAction(notifId: call.notifId, action: "decline")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .controlSize(.small)
                 }
                 .padding(10)
                 .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))

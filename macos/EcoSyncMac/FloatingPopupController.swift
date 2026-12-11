@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// Clean, non-activating floating top-right HUD for incoming calls and notification popups.
+/// Clean, non-activating floating top-right HUD for incoming/active calls and notification popups.
 @MainActor
 final class FloatingPopupController {
     private var panel: NSPanel?
@@ -11,9 +11,8 @@ final class FloatingPopupController {
         autoHideTask?.cancel()
         let view = FloatingCallBannerView(call: call, onAction: { action in
             onAction(action)
-            self.hide()
         })
-        present(rootView: view, width: 340, height: 112)
+        present(rootView: view, width: 356, height: 112)
     }
 
     func showNotification(
@@ -33,7 +32,7 @@ final class FloatingPopupController {
                 self.hide()
             }
         )
-        present(rootView: view, width: 340, height: notif.canReply ? 136 : 96)
+        present(rootView: view, width: 356, height: notif.canReply ? 136 : 96)
         autoHideTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 7_000_000_000)
             guard !Task.isCancelled else { return }
@@ -57,6 +56,13 @@ final class FloatingPopupController {
         )
         let rect = NSRect(origin: origin, size: NSSize(width: width, height: height))
 
+        if let existing = panel {
+            existing.setFrame(rect, display: true)
+            existing.contentViewController = hosting
+            existing.orderFrontRegardless()
+            return
+        }
+
         let p = NSPanel(
             contentRect: rect,
             styleMask: [.nonactivatingPanel, .borderless],
@@ -70,9 +76,21 @@ final class FloatingPopupController {
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.contentViewController = hosting
         p.orderFrontRegardless()
-
-        panel?.orderOut(nil)
         panel = p
+    }
+}
+
+enum CallDurationFormatter {
+    static func format(since connectedAtMs: Int64, now: Date) -> String {
+        let start = Date(timeIntervalSince1970: Double(connectedAtMs) / 1000.0)
+        let totalSeconds = max(0, Int(now.timeIntervalSince(start)))
+        let hours = totalSeconds / 3600
+        let minutes = (totalSeconds % 3600) / 60
+        let seconds = totalSeconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, seconds)
+        }
+        return String(format: "%02d:%02d", minutes, seconds)
     }
 }
 
@@ -80,25 +98,35 @@ private struct FloatingCallBannerView: View {
     let call: NotifPostPayload
     let onAction: (String) -> Void
 
+    private var isActive: Bool { call.callState == "active" }
+    private var isConnecting: Bool { call.callState == "connecting" }
+
     var body: some View {
         HStack(spacing: 12) {
             ZStack {
                 Circle()
                     .fill(Color.green.opacity(0.18))
                     .frame(width: 42, height: 42)
-                Image(systemName: "phone.arrow.down.left.fill")
+                Image(systemName: isActive ? "phone.fill" : "phone.arrow.down.left.fill")
                     .foregroundStyle(.green)
                     .font(.title3)
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("Incoming Call · \(call.appName)")
+                Text(isActive ? "Active Call · \(call.appName)" : (isConnecting ? "Connecting · \(call.appName)" : "Incoming Call · \(call.appName)"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(call.title.isEmpty ? "Unknown Caller" : call.title)
                     .font(.headline)
                     .lineLimit(1)
-                if !call.text.isEmpty {
+
+                if isActive, let connectedAt = call.callConnectedAtMs {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                        Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.green)
+                    }
+                } else if !call.text.isEmpty {
                     Text(call.text)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -108,28 +136,41 @@ private struct FloatingCallBannerView: View {
 
             Spacer(minLength: 4)
 
-            VStack(spacing: 6) {
-                Button {
-                    onAction("answer")
-                } label: {
-                    Label("Answer", systemImage: "phone.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .controlSize(.small)
-
+            if isActive || isConnecting {
                 Button {
                     onAction("decline")
                 } label: {
-                    Label("Decline", systemImage: "phone.down.fill")
+                    Label("End", systemImage: "phone.down.fill")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
                 .controlSize(.small)
+                .frame(width: 88)
+            } else {
+                VStack(spacing: 6) {
+                    Button {
+                        onAction("answer")
+                    } label: {
+                        Label("Answer", systemImage: "phone.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.small)
+
+                    Button {
+                        onAction("decline")
+                    } label: {
+                        Label("Decline", systemImage: "phone.down.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                }
+                .frame(width: 92)
             }
-            .frame(width: 92)
         }
         .padding(14)
         .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))

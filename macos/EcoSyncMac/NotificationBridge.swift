@@ -82,6 +82,11 @@ final class SystemNotificationCenter: NSObject, NotificationPresenting, UNUserNo
 
     func postNotification(_ notif: NotifPostPayload) {
         configure()
+        // For active ongoing calls, the floating HUD shows live ticking duration; avoid spamming banners every update
+        if notif.isCall && notif.callState == "active" {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [notif.notifId])
+            return
+        }
         let content = UNMutableNotificationContent()
         content.title = notif.isCall ? "Incoming Call · \(notif.appName)" : notif.appName
         content.subtitle = notif.title
@@ -221,8 +226,25 @@ final class NotificationBridge {
 
     func sendCallAction(notifId: String, action: String) {
         EcoSyncLogger.log("Call", "Sending call action=\(action)")
-        if action == "decline" || action == "answer" {
+        if action == "decline" || action == "end" {
             activeCall = nil
+            presenter.removeNotification(notifId: notifId)
+            onUpdate?()
+        } else if action == "answer", let current = activeCall, current.notifId == notifId {
+            // Keep call visible in "connecting" state until Android sends callState="active" with callConnectedAtMs
+            activeCall = NotifPostPayload(
+                notifId: current.notifId,
+                packageName: current.packageName,
+                appName: current.appName,
+                title: current.title,
+                text: "Answering on phone…",
+                timestampMs: current.timestampMs,
+                canReply: false,
+                replyLabel: nil,
+                isCall: true,
+                callState: "connecting",
+                callConnectedAtMs: nil
+            )
             presenter.removeNotification(notifId: notifId)
             onUpdate?()
         }

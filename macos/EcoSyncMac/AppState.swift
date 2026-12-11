@@ -134,7 +134,7 @@ final class AppState {
                     notifBridge.handleInboundPost(payload)
                     if payload.isCall {
                         self.floatingPopup.showCall(payload) { action in
-                            notifBridge.sendCallAction(notifId: payload.notifId, action: action)
+                            self.sendCallAction(notifId: payload.notifId, action: action)
                         }
                     } else {
                         self.floatingPopup.showNotification(
@@ -254,8 +254,15 @@ final class AppState {
     }
 
     func sendCallAction(notifId: String, action: String) {
-        floatingPopup.hide()
+        if action == "decline" || action == "end" {
+            floatingPopup.hide()
+        }
         notificationBridge?.sendCallAction(notifId: notifId, action: action)
+        if let updated = notificationBridge?.activeCall {
+            floatingPopup.showCall(updated) { nextAction in
+                self.sendCallAction(notifId: updated.notifId, action: nextAction)
+            }
+        }
     }
 
     func pickAndSendFile() {

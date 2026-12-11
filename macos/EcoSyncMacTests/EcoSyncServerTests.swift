@@ -710,15 +710,43 @@ final class EcoSyncServerTests: XCTestCase {
             timestampMs: 1_700_000_100,
             canReply: false,
             replyLabel: nil,
-            isCall: true
+            isCall: true,
+            callState: "ringing",
+            callConnectedAtMs: nil
         )
         bridge.handleInboundPost(call)
         XCTAssertEqual(bridge.activeCall?.notifId, "c-1")
+        XCTAssertEqual(bridge.activeCall?.callState, "ringing")
 
         var sentCallAction: CallActionPayload?
         bridge.onSendCallAction = { sentCallAction = $0 }
         bridge.sendCallAction(notifId: "c-1", action: "answer")
         XCTAssertEqual(sentCallAction?.action, "answer")
+        XCTAssertEqual(bridge.activeCall?.callState, "connecting")
+
+        let connectedAt: Int64 = 1_700_000_000_000
+        let activeCallUpdate = NotifPostPayload(
+            notifId: "c-1",
+            packageName: "com.samsung.android.dialer",
+            appName: "Phone",
+            title: "Mom",
+            text: "Ongoing call",
+            timestampMs: connectedAt,
+            canReply: false,
+            replyLabel: nil,
+            isCall: true,
+            callState: "active",
+            callConnectedAtMs: connectedAt
+        )
+        bridge.handleInboundPost(activeCallUpdate)
+        XCTAssertEqual(bridge.activeCall?.callState, "active")
+        XCTAssertEqual(bridge.activeCall?.callConnectedAtMs, connectedAt)
+        XCTAssertEqual(
+            CallDurationFormatter.format(since: connectedAt, now: Date(timeIntervalSince1970: 1_700_000_065)),
+            "01:05"
+        )
+
+        bridge.sendCallAction(notifId: "c-1", action: "decline")
         XCTAssertNil(bridge.activeCall)
     }
 
