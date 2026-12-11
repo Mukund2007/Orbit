@@ -225,6 +225,61 @@ private struct MenuBarPopoverView: View {
                     .foregroundStyle(.secondary)
             }
 
+            // Phone Sound Controls (when connected)
+            if appState.isConnected {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Phone Sound", systemImage: appState.phoneMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(Int((appState.phoneVolume * 100).rounded()))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        Button {
+                            appState.setPhoneMuted(!appState.phoneMuted)
+                        } label: {
+                            Image(systemName: appState.phoneMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .foregroundStyle(appState.phoneMuted ? .red : .primary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(appState.phoneMuted ? "Unmute phone media" : "Mute phone media")
+                    }
+
+                    Slider(
+                        value: Binding(
+                            get: { appState.phoneVolume },
+                            set: { appState.setPhoneVolume($0) }
+                        ),
+                        in: 0.0...1.0
+                    )
+                    .controlSize(.small)
+
+                    Picker(
+                        "Ringer",
+                        selection: Binding(
+                            get: { appState.phoneRingerMode },
+                            set: { appState.setPhoneRingerMode($0) }
+                        )
+                    ) {
+                        Text("Normal").tag("normal")
+                        Text("Vibrate").tag("vibrate")
+                        Text("Silent").tag("silent")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+
+                    if let err = appState.phoneControlError {
+                        Text(err)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
+                    }
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            }
+
             // Quick Toggles & Actions
             VStack(alignment: .leading, spacing: 8) {
                 HStack {

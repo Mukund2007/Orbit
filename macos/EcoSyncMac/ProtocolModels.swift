@@ -29,6 +29,9 @@ enum MessageType: String, Codable {
     case notifReplyResult = "notif_reply_result"
     case callAction = "call_action"
     case callActionResult = "call_action_result"
+    case deviceState = "device_state"
+    case deviceControl = "device_control"
+    case deviceControlResult = "device_control_result"
 }
 
 struct EnvelopeHeader: Decodable {
@@ -201,6 +204,35 @@ struct CallActionPayload: Codable, Equatable {
 struct CallActionResultPayload: Codable, Equatable {
     let notifId: String
     let action: String
+    let ok: Bool
+    let error: String?
+}
+
+// MARK: - Phase 4 Payloads (Sound & Brightness Controls)
+
+struct DeviceStatePayload: Codable, Equatable {
+    let volume: Double
+    let muted: Bool
+    let brightness: Double?
+    let ringerMode: String?
+}
+
+struct DeviceControlPayload: Codable, Equatable {
+    let target: String // "volume" | "mute" | "brightness" | "ringer_mode"
+    let value: Double?
+    let boolValue: Bool?
+    let stringValue: String?
+
+    init(target: String, value: Double? = nil, boolValue: Bool? = nil, stringValue: String? = nil) {
+        self.target = target
+        self.value = value
+        self.boolValue = boolValue
+        self.stringValue = stringValue
+    }
+}
+
+struct DeviceControlResultPayload: Codable, Equatable {
+    let target: String
     let ok: Bool
     let error: String?
 }

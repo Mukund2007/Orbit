@@ -44,6 +44,9 @@ final class EcoSyncServer: @unchecked Sendable {
     var onNotifDismiss: ((NotifDismissPayload) -> Void)?
     var onNotifReplyResult: ((NotifReplyResultPayload) -> Void)?
     var onCallActionResult: ((CallActionResultPayload) -> Void)?
+    var onDeviceState: ((DeviceStatePayload) -> Void)?
+    var onDeviceControl: ((DeviceControlPayload) -> Void)?
+    var onDeviceControlResult: ((DeviceControlResultPayload) -> Void)?
 
     init(
         identity: SecIdentity,
@@ -198,6 +201,33 @@ final class EcoSyncServer: @unchecked Sendable {
             guard let self else { return }
             for session in self.activeConnections.values where session.isAuthenticated {
                 session.sendEnvelope(Envelope(type: .callAction, payload: payload))
+            }
+        }
+    }
+
+    func sendDeviceState(_ payload: DeviceStatePayload) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for session in self.activeConnections.values where session.isAuthenticated {
+                session.sendEnvelope(Envelope(type: .deviceState, payload: payload))
+            }
+        }
+    }
+
+    func sendDeviceControl(_ payload: DeviceControlPayload) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for session in self.activeConnections.values where session.isAuthenticated {
+                session.sendEnvelope(Envelope(type: .deviceControl, payload: payload))
+            }
+        }
+    }
+
+    func sendDeviceControlResult(_ payload: DeviceControlResultPayload) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for session in self.activeConnections.values where session.isAuthenticated {
+                session.sendEnvelope(Envelope(type: .deviceControlResult, payload: payload))
             }
         }
     }
@@ -381,6 +411,15 @@ final class EcoSyncServer: @unchecked Sendable {
             onCallActionResult: { [weak self] payload in
                 self?.onCallActionResult?(payload)
             },
+            onDeviceState: { [weak self] payload in
+                self?.onDeviceState?(payload)
+            },
+            onDeviceControl: { [weak self] payload in
+                self?.onDeviceControl?(payload)
+            },
+            onDeviceControlResult: { [weak self] payload in
+                self?.onDeviceControlResult?(payload)
+            },
             onClosed: { [weak self] sessionId, wasAuth in
                 self?.activeConnections.removeValue(forKey: sessionId)
                 if wasAuth {
@@ -412,6 +451,9 @@ private final class ClientSession {
     private let onNotifDismiss: (NotifDismissPayload) -> Void
     private let onNotifReplyResult: (NotifReplyResultPayload) -> Void
     private let onCallActionResult: (CallActionResultPayload) -> Void
+    private let onDeviceState: (DeviceStatePayload) -> Void
+    private let onDeviceControl: (DeviceControlPayload) -> Void
+    private let onDeviceControlResult: (DeviceControlResultPayload) -> Void
     private let onClosed: (ObjectIdentifier, Bool) -> Void
 
     private var idleTimer: DispatchSourceTimer?
@@ -434,6 +476,9 @@ private final class ClientSession {
         onNotifDismiss: @escaping (NotifDismissPayload) -> Void,
         onNotifReplyResult: @escaping (NotifReplyResultPayload) -> Void,
         onCallActionResult: @escaping (CallActionResultPayload) -> Void,
+        onDeviceState: @escaping (DeviceStatePayload) -> Void,
+        onDeviceControl: @escaping (DeviceControlPayload) -> Void,
+        onDeviceControlResult: @escaping (DeviceControlResultPayload) -> Void,
         onClosed: @escaping (ObjectIdentifier, Bool) -> Void
     ) {
         self.connection = connection
@@ -451,6 +496,9 @@ private final class ClientSession {
         self.onNotifDismiss = onNotifDismiss
         self.onNotifReplyResult = onNotifReplyResult
         self.onCallActionResult = onCallActionResult
+        self.onDeviceState = onDeviceState
+        self.onDeviceControl = onDeviceControl
+        self.onDeviceControlResult = onDeviceControlResult
         self.onClosed = onClosed
     }
 
@@ -709,6 +757,27 @@ private final class ClientSession {
             guard isAuthenticated else { return }
             if let env = try? decoder.decode(Envelope<CallActionResultPayload>.self, from: data) {
                 onCallActionResult(env.payload)
+            }
+
+        case .deviceState:
+            guard isAuthenticated else { return }
+            if let env = try? decoder.decode(Envelope<DeviceStatePayload>.self, from: data) {
+                onDeviceState(env.payload)
+            }
+
+        case .deviceControl:
+            guard isAuthenticated else {
+                sendError(code: "UNAUTHORIZED", message: "Authenticate with hello first", fatal: true)
+                return
+            }
+            if let env = try? decoder.decode(Envelope<DeviceControlPayload>.self, from: data) {
+                onDeviceControl(env.payload)
+            }
+
+        case .deviceControlResult:
+            guard isAuthenticated else { return }
+            if let env = try? decoder.decode(Envelope<DeviceControlResultPayload>.self, from: data) {
+                onDeviceControlResult(env.payload)
             }
 
         case .pairOk, .pong, .error, .notifReply, .callAction:

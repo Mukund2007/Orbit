@@ -965,6 +965,45 @@ final class EcoSyncServerTests: XCTestCase {
         client.close()
     }
 
+    func testDeviceControlApplyAndRoutingOverLoopback() async throws {
+        let controller = MockSystemDeviceController()
+        let (volState, volErr) = controller.applyControl(DeviceControlPayload(target: "volume", value: 1.5))
+        XCTAssertNil(volErr)
+        XCTAssertEqual(volState.volume, 1.0, accuracy: 0.001)
+
+        let (muteState, muteErr) = controller.applyControl(DeviceControlPayload(target: "mute", boolValue: true))
+        XCTAssertNil(muteErr)
+        XCTAssertTrue(muteState.muted)
+
+        let (brightState, brightErr) = controller.applyControl(DeviceControlPayload(target: "brightness", value: -0.2))
+        XCTAssertNil(brightErr)
+        XCTAssertEqual(brightState.brightness ?? -1, 0.0, accuracy: 0.001)
+
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        var receivedControl: DeviceControlPayload?
+        var receivedState: DeviceStatePayload?
+        server.onDeviceControl = { receivedControl = $0 }
+        server.onDeviceState = { receivedState = $0 }
+
+        let (client, _) = try await pairClient(server: server, store: store)
+
+        try await client.send(Envelope(type: .deviceControl, payload: DeviceControlPayload(target: "brightness", value: 0.72)))
+        try await client.send(Envelope(type: .deviceState, payload: DeviceStatePayload(volume: 0.4, muted: false, brightness: nil, ringerMode: "vibrate")))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(receivedControl?.target, "brightness")
+        XCTAssertEqual(receivedControl?.value ?? 0, 0.72, accuracy: 0.001)
+        XCTAssertEqual(receivedState?.ringerMode, "vibrate")
+
+        server.sendDeviceControl(DeviceControlPayload(target: "ringer_mode", stringValue: "vibrate"))
+        let outboundCtrl: Envelope<DeviceControlPayload> = try await client.receive(Envelope<DeviceControlPayload>.self)
+        XCTAssertEqual(outboundCtrl.type, .deviceControl)
+        XCTAssertEqual(outboundCtrl.payload.stringValue, "vibrate")
+        client.close()
+    }
+
     func testClipSetSyncAndLoopPrevention() async throws {
         let store = makeStore()
         let server = try makeServer(store: store)
@@ -1175,5 +1214,30 @@ private final class MockNotificationPresenter: NotificationPresenting {
 
     func removeAllMirrored() {
         posted.removeAll()
+    }
+}
+
+private final class MockSystemDeviceController: SystemDeviceControlling {
+    var volume: Double = 0.5
+    var muted: Bool = false
+    var brightness: Double = 0.5
+
+    func currentState() -> DeviceStatePayload {
+        DeviceStatePayload(volume: volume, muted: muted, brightness: brightness, ringerMode: nil)
+    }
+
+    func setVolume(_ value: Double) -> Bool {
+        volume = value
+        return true
+    }
+
+    func setMuted(_ muted: Bool) -> Bool {
+        self.muted = muted
+        return true
+    }
+
+    func setBrightness(_ value: Double) -> Bool {
+        brightness = value
+        return true
     }
 }

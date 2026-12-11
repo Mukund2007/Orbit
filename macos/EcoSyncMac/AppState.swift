@@ -40,12 +40,18 @@ final class AppState {
     var notificationHistory: [MirroredHistoryItem] = []
     var activeCall: NotifPostPayload?
     var callStatusMessage: String?
+    var phoneVolume: Double = 0.5
+    var phoneMuted: Bool = false
+    var phoneRingerMode: String = "normal"
+    var hasPhoneDeviceState: Bool = false
+    var phoneControlError: String?
 
     private var server: EcoSyncServer?
     private var pairingStore: PairingStore?
     private var clipboardMonitor: ClipboardMonitor?
     private var fileTransferManager: FileTransferManager?
     private var notificationBridge: NotificationBridge?
+    private let deviceController = MacSystemDeviceController()
     private let floatingPopup = FloatingPopupController()
     private var certFingerprint: String = ""
     private var countdownTimer: Timer?
@@ -185,6 +191,33 @@ final class AppState {
                     }
                 }
             }
+            srv.onDeviceState = { [weak self] state in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.phoneVolume = state.volume
+                    self.phoneMuted = state.muted
+                    if let ringer = state.ringerMode {
+                        self.phoneRingerMode = ringer
+                    }
+                    self.hasPhoneDeviceState = true
+                    self.phoneControlError = nil
+                }
+            }
+            srv.onDeviceControl = { [weak self, weak srv] control in
+                Task { @MainActor in
+                    guard let self, let srv else { return }
+                    let (updated, err) = self.deviceController.applyControl(control)
+                    srv.sendDeviceState(updated)
+                    if let err {
+                        srv.sendDeviceControlResult(DeviceControlResultPayload(target: control.target, ok: false, error: err))
+                    }
+                }
+            }
+            srv.onDeviceControlResult = { [weak self] res in
+                Task { @MainActor in
+                    self?.phoneControlError = res.ok ? nil : (res.error ?? "Phone control failed")
+                }
+            }
 
             srv.onConnectionStateChange = { [weak self] connected, deviceName in
                 Task { @MainActor [weak self] in
@@ -194,12 +227,15 @@ final class AppState {
                     self.pairedDeviceName = self.pairingStore?.pairedDevice?.deviceName
                     if connected {
                         self.clipboardMonitor?.start()
+                        self.server?.sendDeviceState(self.deviceController.currentState())
                         if self.isPairWindowOpen {
                             self.endPairingSession(reason: "paired")
                         }
                     } else {
                         self.clipboardMonitor?.stop()
                         self.floatingPopup.hide()
+                        self.hasPhoneDeviceState = false
+                        self.phoneControlError = nil
                     }
                 }
             }
@@ -288,6 +324,25 @@ final class AppState {
                 self.sendCallAction(notifId: updated.notifId, action: nextAction)
             }
         }
+    }
+
+    func setPhoneVolume(_ value: Double) {
+        let clamped = min(max(value, 0.0), 1.0)
+        phoneVolume = clamped
+        phoneControlError = nil
+        server?.sendDeviceControl(DeviceControlPayload(target: "volume", value: clamped))
+    }
+
+    func setPhoneMuted(_ muted: Bool) {
+        phoneMuted = muted
+        phoneControlError = nil
+        server?.sendDeviceControl(DeviceControlPayload(target: "mute", boolValue: muted))
+    }
+
+    func setPhoneRingerMode(_ mode: String) {
+        phoneRingerMode = mode
+        phoneControlError = nil
+        server?.sendDeviceControl(DeviceControlPayload(target: "ringer_mode", stringValue: mode))
     }
 
     func pickAndSendFile() {
