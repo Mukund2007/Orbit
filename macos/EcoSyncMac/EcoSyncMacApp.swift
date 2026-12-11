@@ -1,6 +1,69 @@
 import SwiftUI
 import Network
 
+private struct MenuBarPillImageView: View {
+    let isConnected: Bool
+    let deviceName: String
+    let batteryPercent: Int?
+    let isCharging: Bool
+
+    var body: some View {
+        Image(nsImage: renderMenuBarImage())
+    }
+
+    private func batterySymbolName(percent: Int, charging: Bool) -> String {
+        if charging { return "battery.100percent.bolt" }
+        switch percent {
+        case 88...100: return "battery.100percent"
+        case 63..<88: return "battery.75percent"
+        case 38..<63: return "battery.50percent"
+        case 13..<38: return "battery.25percent"
+        default: return "battery.0percent"
+        }
+    }
+
+    @MainActor
+    private func renderMenuBarImage() -> NSImage {
+        let content = HStack(spacing: 5) {
+            Image(systemName: isConnected ? "iphone" : "iphone.slash")
+                .font(.system(size: 12, weight: .medium))
+            if isConnected {
+                Text(deviceName)
+                    .font(.system(size: 12, weight: .medium))
+                if let pct = batteryPercent {
+                    Text("•")
+                        .font(.system(size: 10, weight: .bold))
+                        .opacity(0.65)
+                    Image(systemName: batterySymbolName(percent: pct, charging: isCharging))
+                        .font(.system(size: 13, weight: .medium))
+                    Text("\(pct)%")
+                        .font(.system(size: 12, weight: .medium))
+                        .monospacedDigit()
+                }
+            } else {
+                Text("EcoSync")
+                    .font(.system(size: 12, weight: .medium))
+            }
+        }
+        .foregroundStyle(.black)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3)
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.black.opacity(0.32), lineWidth: 1)
+        )
+        .padding(.vertical, 1)
+
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2.0
+        if let nsImage = renderer.nsImage {
+            nsImage.isTemplate = true
+            return nsImage
+        }
+        return NSImage(systemSymbolName: isConnected ? "iphone" : "iphone.slash", accessibilityDescription: "EcoSync") ?? NSImage()
+    }
+}
+
 @main
 struct EcoSyncMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -28,19 +91,12 @@ struct EcoSyncMacApp: App {
                 }
             )
         } label: {
-            if appDelegate.appState.isConnected {
-                HStack(spacing: 5) {
-                    Image(systemName: "iphone")
-                    Text(appDelegate.appState.displayPhoneName)
-                    if let pct = appDelegate.appState.phoneBatteryPercent {
-                        Text("·")
-                        Image(systemName: appDelegate.appState.phoneIsCharging ? "battery.100percent.bolt" : "battery.75percent")
-                        Text("\(pct)%")
-                    }
-                }
-            } else {
-                Label("EcoSync", systemImage: "iphone.slash")
-            }
+            MenuBarPillImageView(
+                isConnected: appDelegate.appState.isConnected,
+                deviceName: appDelegate.appState.displayPhoneName,
+                batteryPercent: appDelegate.appState.phoneBatteryPercent,
+                isCharging: appDelegate.appState.phoneIsCharging
+            )
         }
         .menuBarExtraStyle(.window)
 
