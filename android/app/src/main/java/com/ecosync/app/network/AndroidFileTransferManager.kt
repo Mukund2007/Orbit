@@ -3,7 +3,6 @@ package com.ecosync.app.network
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
@@ -318,42 +317,21 @@ class AndroidFileTransferManager private constructor(
 
     private fun saveToDownloads(tempFile: File, fileName: String, mimeType: String) {
         val ctx = context ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/EcoSync")
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-            val resolver = ctx.contentResolver
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("MediaStore insert failed")
-            resolver.openOutputStream(uri)?.use { out ->
-                tempFile.inputStream().use { it.copyTo(out) }
-            }
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-        } else {
-            @Suppress("DEPRECATION")
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "EcoSync")
-            dir.mkdirs()
-            val dest = uniqueFile(dir, fileName)
-            tempFile.copyTo(dest, overwrite = false)
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/EcoSync")
+            put(MediaStore.Downloads.IS_PENDING, 1)
         }
-    }
-
-    private fun uniqueFile(dir: File, fileName: String): File {
-        var candidate = File(dir, fileName)
-        if (!candidate.exists()) return candidate
-        val dotIdx = fileName.lastIndexOf('.')
-        val stem = if (dotIdx > 0) fileName.substring(0, dotIdx) else fileName
-        val ext = if (dotIdx > 0) fileName.substring(dotIdx) else ""
-        for (i in 1..999) {
-            candidate = File(dir, "$stem ($i)$ext")
-            if (!candidate.exists()) return candidate
+        val resolver = ctx.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("MediaStore insert failed")
+        resolver.openOutputStream(uri)?.use { out ->
+            tempFile.inputStream().use { it.copyTo(out) }
         }
-        return File(dir, "${UUID.randomUUID()}_$fileName")
+        values.clear()
+        values.put(MediaStore.Downloads.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
     }
 
     private fun sha256File(file: File): String {

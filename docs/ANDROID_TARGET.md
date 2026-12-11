@@ -7,7 +7,7 @@ This document captures Android platform requirements for EcoSync based on Androi
 ## 1. Newest Stable `targetSdk` & SDK 37 Availability
 
 - **Newest stable Android release:** **Android 17 (API level 37)** (stable release June 16, 2026; SDK platform `android-37` is released and installable via Android SDK Manager / `sdkmanager`).
-- **EcoSync Plan:** `compileSdk = 37`, `targetSdk = 37` (Android 17), `minSdk = 26` (Android 8.0 Oreo).
+- **EcoSync Plan:** `compileSdk = 37`, `targetSdk = 37` (Android 17), `minSdk = 29` (Android 10).
 - *Unconfirmed locally:* On this build machine, `~/Library/Android/sdk/platforms/` currently contains only `android-36` and `cmdline-tools`/`sdkmanager` is not installed, so `android-37` installability on this specific machine is pending SDK Manager / `cmdline-tools` installation.
 - *Source:* Android Developer docs — *Android 17 / API level 37 release & behavior changes* (`developer.android.com`).
 

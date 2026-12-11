@@ -80,5 +80,5 @@ Every binary WebSocket frame is **at most 49,176 bytes** (`< 64 KB`):
 ### 2.3 Verification & Destination
 - Receiver streams chunks into a temporary file, validates `bytesWritten == sizeBytes` and `SHA-256(file) == sha256`, and atomically moves/commits the file to:
   - **macOS:** `~/Downloads/EcoSync/<sanitized-fileName>` (with collision suffix `(1)`, `(2)`, …)
-  - **Android:** `MediaStore.Downloads` (`Download/EcoSync/`) on API 29+, or app-external `Downloads/EcoSync/` on API 26–28.
+  - **Android:** `MediaStore.Downloads` (`Download/EcoSync/`).
 - On hash mismatch or disconnect mid-transfer, the temporary file is deleted and `file_complete` with `ok: false` is sent (if connected).

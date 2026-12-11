@@ -2,7 +2,7 @@
 
 ## Prerequisites
 - **macOS:** macOS 14.0+, Xcode, `xcodegen` (`brew install xcodegen`), and an Apple Developer Team ID.
-- **Android:** Android 8.0+ (API 26+) device, Android SDK / Gradle, and `adb` for sideloading.
+- **Android:** Android 10+ (API 29+) device, Android SDK / Gradle, and `adb` for sideloading.
 
 ## 1. macOS App (`EcoSyncMac`)
 1. Install XcodeGen:

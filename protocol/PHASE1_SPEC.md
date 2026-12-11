@@ -178,9 +178,9 @@ Lowering `MACOSX_DEPLOYMENT_TARGET` below `14.0` would break or require backport
 - **`SettingsLink` / SwiftUI `MenuBarExtra` refinements** (`MenuBarExtra` was introduced in macOS 13.0; `SettingsLink` and macOS 14 window/menu-bar activation behaviors require macOS 14.0+).
 - **`swift-certificates` (`X509`) & Swift Concurrency** baseline features aligned with macOS 14 SDK.
 
-### Android `minSdk`: `26` (Android 8.0 Oreo)
+### Android `minSdk`: `29` (Android 10)
 **Justification:**
-- **API 26+** natively provides `startForegroundService()` and `NotificationChannel` (required for reliable long-lived background WebSocket connections), `ConnectivityManager.registerDefaultNetworkCallback` (API 24+), and hardware-backed Android Keystore `AES/GCM/NoPadding` (`KeyGenParameterSpec`, API 23+).
-- CameraX and ML Kit / ZXing QR scanning, OkHttp TLS pinning, and `NsdManager` all work cleanly on API 26+ without legacy pre-Oreo background service workarounds.
-- Covers >97% of active Android devices while keeping the codebase free of pre-API-26 compatibility branches.
+- **API 29+** provides `MediaStore.Downloads` scoped storage (zero storage permissions needed for saving received files to `Downloads/EcoSync/`), `WifiManager.WIFI_MODE_FULL_LOW_LATENCY`, `startForegroundService()` / `NotificationChannel` (API 26+), `ConnectivityManager.registerDefaultNetworkCallback` (API 24+), and hardware-backed Android Keystore `AES/GCM/NoPadding` (`KeyGenParameterSpec`, API 23+).
+- CameraX / Google Code Scanner, OkHttp TLS pinning, Google Tink, and `NsdManager` all work cleanly on API 29+ without legacy external-storage permission workarounds (`WRITE_EXTERNAL_STORAGE`).
+- Covers >96% of active Android devices while eliminating legacy `< API 29` storage compatibility branches.
 
