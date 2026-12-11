@@ -1,0 +1,45 @@
+# EcoSync Protocol Specification — Phase 4 (Sound & Brightness Controls)
+
+**Protocol Version (`v`):** `1`  
+**Transport:** Existing Phase 1/2/3 pinned-TLS 1.3 WebSocket (`EcoSyncServer` ↔ `EcoSyncService`)
+
+---
+
+## 1. `device_state` (Android ↔ Mac)
+Sent upon authenticated connection and whenever local sound/brightness/ringer state changes (or after applying `device_control`).
+```json
+{
+  "volume": 0.65,
+  "muted": false,
+  "brightness": 0.44,
+  "ringerMode": "normal"
+}
+```
+- `volume`: normalized `0.0...1.0` (Mac default output volume; Android `STREAM_MUSIC` media volume).
+- `muted`: `true` if output/media stream is muted.
+- `brightness`: optional normalized `0.0...1.0` (Mac main display brightness; `null` from Android).
+- `ringerMode`: optional `"normal" | "vibrate" | "silent"` (from Android; `null` from Mac).
+
+## 2. `device_control` (Android ↔ Mac)
+```json
+{
+  "target": "volume | mute | brightness | ringer_mode",
+  "value": 0.5,
+  "boolValue": true,
+  "stringValue": "vibrate"
+}
+```
+- `target = "volume"`: sets output/media volume using `value` (`0.0...1.0`).
+- `target = "mute"`: sets mute state using `boolValue`.
+- `target = "brightness"`: (Android → Mac) sets Mac main display brightness using `value` (`0.0...1.0`).
+- `target = "ringer_mode"`: (Mac → Android) sets Android ringer mode using `stringValue` (`"normal" | "vibrate" | "silent"`).
+
+## 3. `device_control_result` (Android ↔ Mac)
+Sent when a `device_control` command fails or requires an OS permission (such as Do Not Disturb policy access for `"silent"` ringer mode on Android).
+```json
+{
+  "target": "ringer_mode",
+  "ok": false,
+  "error": "Allow Do Not Disturb access on phone for Silent mode"
+}
+```
