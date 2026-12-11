@@ -113,44 +113,76 @@ private struct MenuBarPopoverView: View {
         VStack(alignment: .leading, spacing: 12) {
             // Header Card
             HStack(spacing: 10) {
-                Circle()
-                    .fill(appState.isConnected ? Color.green : Color.secondary.opacity(0.4))
-                    .frame(width: 10, height: 10)
+                ZStack(alignment: .bottomTrailing) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(appState.isConnected ? Color.green.opacity(0.14) : Color.primary.opacity(0.06))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "iphone")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(appState.isConnected ? .green : .secondary)
+                        .frame(width: 36, height: 36)
+                    Circle()
+                        .fill(appState.isConnected ? Color.green : Color.secondary.opacity(0.5))
+                        .frame(width: 9, height: 9)
+                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
+                }
+
                 VStack(alignment: .leading, spacing: 2) {
                     Text(appState.connectedDeviceName ?? appState.pairedDeviceName ?? "No Device Paired")
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
                     Text(
                         appState.startupError ?? (appState.isConnected
                             ? "Connected · Port \(String(appState.boundPort))"
-                            : (appState.boundPort > 0 ? "Listening · Port \(String(appState.boundPort))" : "Starting…"))
+                            : (appState.boundPort > 0 ? "Ready · Port \(String(appState.boundPort))" : "Starting…"))
                     )
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
                 }
-                Spacer()
+
+                Spacer(minLength: 4)
+
                 if appState.isConnected, let pct = appState.phoneBatteryPercent {
                     HStack(spacing: 3) {
                         Image(systemName: appState.phoneIsCharging ? "battery.100percent.bolt" : "battery.75percent")
+                            .font(.caption2)
                             .foregroundStyle(appState.phoneIsCharging ? .green : (pct <= 20 ? .red : .secondary))
                         Text("\(pct)%")
-                            .font(.caption.monospacedDigit().weight(.medium))
+                            .font(.caption2.monospacedDigit().weight(.semibold))
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
                     .background(Color.primary.opacity(0.06), in: Capsule())
                 }
-                Button {
-                    openPairWindow()
-                } label: {
-                    Label("Pair", systemImage: "qrcode")
+
+                if appState.isConnected {
+                    Button {
+                        openPairWindow()
+                    } label: {
+                        Image(systemName: "qrcode")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Pair another device")
+                    .disabled(!appState.isListenerReady)
+                } else {
+                    Button {
+                        openPairWindow()
+                    } label: {
+                        Label("Pair", systemImage: "qrcode")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!appState.isListenerReady)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(!appState.isListenerReady)
             }
-            .padding(10)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+            .padding(11)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
 
             // Active Incoming / Ongoing Call Card
             if let call = appState.activeCall {
@@ -288,30 +320,57 @@ private struct MenuBarPopoverView: View {
                             .foregroundStyle(.red)
                     }
                 }
-                .padding(10)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+                .padding(11)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+                )
             }
 
-            // Quick Toggles & Actions
+            // Sync & Share Card
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Sync & Share")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        if let lastFile = appState.lastReceivedFileName {
+                            Text("Last file: \(lastFile)")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
                     Button {
                         appState.pickAndSendFile()
                     } label: {
                         Label("Send File…", systemImage: "doc.badge.arrow.up")
-                            .frame(maxWidth: .infinity)
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                     .disabled(!appState.isConnected)
                 }
+
+                Divider()
 
                 Toggle("Auto-Sync Clipboard", isOn: $appState.autoSyncClipboard)
                     .toggleStyle(.switch)
                     .controlSize(.small)
+                    .font(.caption)
 
                 Toggle("Mirror Notifications & Calls", isOn: $appState.mirrorNotifications)
                     .toggleStyle(.switch)
                     .controlSize(.small)
+                    .font(.caption)
             }
+            .padding(11)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
 
             // Notifications & History Section
             if !appState.mirroredNotifications.isEmpty || !appState.notificationHistory.isEmpty {
@@ -356,38 +415,44 @@ private struct MenuBarPopoverView: View {
             Divider()
 
             // Footer
-            HStack {
-                Button("History (\(appState.notificationHistory.count))") {
+            HStack(spacing: 12) {
+                Button {
                     openHistoryWindow()
+                } label: {
+                    Label("History (\(appState.notificationHistory.count))", systemImage: "clock.arrow.circlepath")
                 }
                 .buttonStyle(.borderless)
-                .font(.caption)
+                .font(.caption2)
 
-                Button("Events") {
+                Button {
                     openEventsWindow()
+                } label: {
+                    Label("Events", systemImage: "list.bullet.rectangle")
                 }
                 .buttonStyle(.borderless)
-                .font(.caption)
+                .font(.caption2)
 
                 Spacer()
 
-                Button("Unpair") {
-                    appState.unpair()
+                if appState.pairedDeviceName != nil || appState.isConnected {
+                    Button("Unpair") {
+                        appState.unpair()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
                 }
-                .buttonStyle(.borderless)
-                .font(.caption)
-                .disabled(appState.pairedDeviceName == nil && !appState.isConnected)
 
                 Button("Quit") {
                     NSApplication.shared.terminate(nil)
                 }
                 .buttonStyle(.borderless)
-                .font(.caption)
+                .font(.caption2)
                 .keyboardShortcut("q")
             }
         }
         .padding(14)
-        .frame(width: 340)
+        .frame(width: 348)
     }
 }
 
@@ -527,10 +592,11 @@ private struct HistoryWindowView: View {
             Divider()
 
             if appState.notificationHistory.isEmpty {
-                Spacer()
-                Text("No mirrored notifications or calls yet.")
-                    .foregroundStyle(.secondary)
-                Spacer()
+                ContentUnavailableView(
+                    "No History Yet",
+                    systemImage: "bell.slash",
+                    description: Text("Mirrored notifications and calls will appear here.")
+                )
             } else {
                 List(appState.notificationHistory) { item in
                     HistoryRowView(item: item)
@@ -538,7 +604,7 @@ private struct HistoryWindowView: View {
                 }
             }
         }
-        .frame(minWidth: 400, minHeight: 400)
+        .frame(minWidth: 420, minHeight: 420)
     }
 }
 
@@ -546,11 +612,26 @@ private struct EventsWindowView: View {
     @Bindable var appState: AppState
 
     var body: some View {
-        List(appState.recentEvents.reversed()) { entry in
-            Text(entry.formatted)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
+        VStack(spacing: 0) {
+            HStack {
+                Text("Recent Server & Connection Events")
+                    .font(.headline)
+                Spacer()
+                Text("\(appState.recentEvents.count) events")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding()
+
+            Divider()
+
+            List(appState.recentEvents.reversed()) { entry in
+                Text(entry.formatted)
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .listRowSeparator(.hidden)
+            }
         }
-        .frame(minWidth: 520, minHeight: 320)
+        .frame(minWidth: 580, minHeight: 380)
     }
 }
