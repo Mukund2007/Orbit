@@ -905,15 +905,16 @@ struct MainCompanionView: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("Network (TLS 1.3 + Bonjour)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.accentColor, in: Capsule())
+                Picker("", selection: $appState.connectionMode) {
+                    Text("Network").tag("network")
+                    Text("Dynamic").tag("dynamic")
+                    Text("Nearby").tag("nearby")
                 }
-                Text("Uses your local Wi-Fi network only with pinned TLS 1.3 and _ecosync._tcp discovery.")
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 260)
+
+                Text(connectionModeDescription)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -930,11 +931,12 @@ struct MainCompanionView: View {
                 HStack {
                     Label("Network adapter", systemImage: "desktopcomputer")
                     Spacer()
-                    Text("Auto (Wi-Fi)")
-                        .font(.caption)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    Picker("", selection: $appState.networkAdapter) {
+                        Text("Auto").tag("auto")
+                        Text("Wi-Fi (en0)").tag("en0")
+                    }
+                    .labelsHidden()
+                    .frame(width: 125)
                 }
                 Divider()
                 HStack {
@@ -968,6 +970,54 @@ struct MainCompanionView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
             }
+
+            Label("Nearby", systemImage: "dot.radiowaves.left.and.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-connect Wi-Fi")
+                            .font(.subheadline.weight(.medium))
+                        Text("Automatically accept known paired devices over local Wi-Fi")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $appState.autoConnectWifi)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                Divider()
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto-advertise Bonjour")
+                            .font(.subheadline.weight(.medium))
+                        Text("Publish _ecosync._tcp when network changes or Mac wakes")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $appState.autoSwitchNearby)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+            }
+            .padding(16)
+            .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+        }
+    }
+
+    private var connectionModeDescription: String {
+        switch appState.connectionMode {
+        case "dynamic":
+            return "Automatically restarts listener and updates Bonjour when Wi-Fi IP changes."
+        case "nearby":
+            return "Prioritizes Bonjour _ecosync._tcp proximity discovery on the local network."
+        default:
+            return "Uses local area network only (TLS 1.3 WebSocket + Bonjour)."
         }
     }
 

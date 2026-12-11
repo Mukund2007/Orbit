@@ -26,6 +26,26 @@ final class AppState {
         static let customPhoneName = "ecosync.customPhoneName"
         static let customMacName = "ecosync.customMacName"
         static let preferredPort = "ecosync.preferredPort"
+        static let connectionMode = "ecosync.connectionMode"
+        static let networkAdapter = "ecosync.networkAdapter"
+        static let autoConnectWifi = "ecosync.autoConnectWifi"
+        static let autoSwitchNearby = "ecosync.autoSwitchNearby"
+    }
+
+    var connectionMode: String = UserDefaults.standard.string(forKey: DefaultsKey.connectionMode) ?? "network" {
+        didSet { UserDefaults.standard.set(connectionMode, forKey: DefaultsKey.connectionMode) }
+    }
+
+    var networkAdapter: String = UserDefaults.standard.string(forKey: DefaultsKey.networkAdapter) ?? "auto" {
+        didSet { UserDefaults.standard.set(networkAdapter, forKey: DefaultsKey.networkAdapter) }
+    }
+
+    var autoConnectWifi: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.autoConnectWifi) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(autoConnectWifi, forKey: DefaultsKey.autoConnectWifi) }
+    }
+
+    var autoSwitchNearby: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.autoSwitchNearby) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(autoSwitchNearby, forKey: DefaultsKey.autoSwitchNearby) }
     }
 
     var customMacName: String = UserDefaults.standard.string(forKey: DefaultsKey.customMacName) ?? "" {
