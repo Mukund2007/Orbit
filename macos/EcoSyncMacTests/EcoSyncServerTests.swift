@@ -55,10 +55,17 @@ final class EcoSyncServerTests: XCTestCase {
         )
     }
 
-    private func makeServer(store: PairingStore, idleTimeout: TimeInterval = 10.0) throws -> EcoSyncServer {
+    private func makeServer(
+        store: PairingStore,
+        idleTimeout: TimeInterval = 10.0,
+        helloTimeout: TimeInterval = 10.0,
+        maxUnauthenticatedConnections: Int = 4
+    ) throws -> EcoSyncServer {
         var config = EcoSyncServer.Configuration()
         config.preferredPort = 0
         config.idleTimeout = idleTimeout
+        config.helloTimeout = helloTimeout
+        config.maxUnauthenticatedConnections = maxUnauthenticatedConnections
         config.enableSystemMonitors = false
         config.enableBonjour = false
         let server = EcoSyncServer(
@@ -269,6 +276,117 @@ final class EcoSyncServerTests: XCTestCase {
             // Expected closure/error
         }
         client.close()
+    }
+
+    // MARK: - Hardening Tests
+
+    func testUnauthenticatedConnectionClosedAfterHelloTimeout() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store, idleTimeout: 10.0, helloTimeout: 0.4)
+        defer { server.stop() }
+
+        let client = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await Task.sleep(nanoseconds: 800_000_000)
+        do {
+            let _: Envelope<PairOkPayload> = try await client.receive(Envelope<PairOkPayload>.self)
+            XCTFail("Expected unauthenticated connection to close after hello timeout")
+        } catch {
+            // Expected closure
+        }
+        client.close()
+    }
+
+    func testOversizedMessageOver64KBRejectedAndClosed() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let client = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        let oversized = Data(repeating: 0x41, count: 65_537)
+        try await client.sendRaw(oversized)
+        let err: Envelope<ErrorPayload> = try await client.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(err.type, .error)
+        XCTAssertEqual(err.payload.code, "MESSAGE_TOO_LARGE")
+        XCTAssertTrue(err.payload.fatal)
+
+        // Verify server closed connection
+        do {
+            let _: Envelope<PongPayload> = try await client.receive(Envelope<PongPayload>.self)
+            XCTFail("Expected connection to close after MESSAGE_TOO_LARGE")
+        } catch {
+            // Expected
+        }
+        client.close()
+    }
+
+    func testMalformedJsonGetsBadEnvelopeAndCloses() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let client = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client.sendRaw(Data("{not-json".utf8))
+        let err: Envelope<ErrorPayload> = try await client.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(err.type, .error)
+        XCTAssertEqual(err.payload.code, "BAD_ENVELOPE")
+        XCTAssertTrue(err.payload.fatal)
+
+        do {
+            let _: Envelope<PongPayload> = try await client.receive(Envelope<PongPayload>.self)
+            XCTFail("Expected connection to close after BAD_ENVELOPE")
+        } catch {
+            // Expected
+        }
+        client.close()
+    }
+
+    func testUnsupportedVersionGetsUnsupportedVersionAndCloses() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let client = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        let badVersion = #"{"v":99,"type":"hello","id":"bad-v","ts":0,"payload":{}}"#
+        try await client.sendRaw(Data(badVersion.utf8))
+        let err: Envelope<ErrorPayload> = try await client.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(err.type, .error)
+        XCTAssertEqual(err.payload.code, "UNSUPPORTED_VERSION")
+        XCTAssertTrue(err.payload.fatal)
+
+        do {
+            let _: Envelope<PongPayload> = try await client.receive(Envelope<PongPayload>.self)
+            XCTFail("Expected connection to close after UNSUPPORTED_VERSION")
+        } catch {
+            // Expected
+        }
+        client.close()
+    }
+
+    func testConcurrentUnauthenticatedConnectionsCapped() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store, maxUnauthenticatedConnections: 2)
+        defer { server.stop() }
+
+        let c1 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        let c2 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        defer { c1.close(); c2.close() }
+
+        // 3rd unauthenticated connection should be rejected/closed immediately
+        do {
+            let c3 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+            let _: Envelope<PairOkPayload> = try await c3.receive(Envelope<PairOkPayload>.self)
+            c3.close()
+            XCTFail("Expected 3rd unauthenticated connection to be closed")
+        } catch {
+            // Expected rejection/closure
+        }
+    }
+
+    func testConstantTimeEqual() {
+        let hash = PairingStore.sha256Hex("secret-1")
+        XCTAssertTrue(PairingStore.constantTimeEqual(hash, hash))
+        XCTAssertFalse(PairingStore.constantTimeEqual(hash, PairingStore.sha256Hex("secret-2")))
+        XCTAssertFalse(PairingStore.constantTimeEqual("abc", "abcd"))
     }
 }
 

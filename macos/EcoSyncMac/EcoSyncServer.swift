@@ -7,6 +7,9 @@ final class EcoSyncServer: @unchecked Sendable {
     struct Configuration {
         var preferredPort: UInt16 = EcoSyncProtocol.preferredPort
         var idleTimeout: TimeInterval = EcoSyncProtocol.serverIdleTimeoutSeconds
+        var helloTimeout: TimeInterval = 10.0
+        var maxMessageBytes: Int = 65_536
+        var maxUnauthenticatedConnections: Int = 4
         var enableSystemMonitors: Bool = true
         var enableBonjour: Bool = true
         var logInboundDetails: Bool = false
@@ -150,6 +153,7 @@ final class EcoSyncServer: @unchecked Sendable {
 
         let wsOptions = NWProtocolWebSocket.Options()
         wsOptions.autoReplyPing = true
+        wsOptions.maximumMessageSize = max(config.maxMessageBytes * 2, 131_072)
 
         let params = NWParameters(tls: tlsOptions)
         params.allowLocalEndpointReuse = true
@@ -246,6 +250,13 @@ final class EcoSyncServer: @unchecked Sendable {
     // MARK: - Connections
 
     private func handleNewConnection(_ conn: NWConnection) {
+        let unauthCount = activeConnections.values.filter { !$0.isAuthenticated }.count
+        if unauthCount >= config.maxUnauthenticatedConnections {
+            EcoSyncLogger.log("Server", "Rejecting inbound connection: unauthenticated cap (\(config.maxUnauthenticatedConnections)) reached")
+            conn.cancel()
+            return
+        }
+
         if config.logInboundDetails {
             EcoSyncLogger.log("LAN", "Inbound connection from remote endpoint: \(conn.endpoint)")
         } else {
@@ -257,6 +268,8 @@ final class EcoSyncServer: @unchecked Sendable {
             queue: queue,
             pairingStore: pairingStore,
             idleTimeout: config.idleTimeout,
+            helloTimeout: config.helloTimeout,
+            maxMessageBytes: config.maxMessageBytes,
             logInboundDetails: config.logInboundDetails,
             onAuthenticated: { [weak self] deviceName in
                 self?.onConnectionStateChange?(true, deviceName)
@@ -281,11 +294,14 @@ private final class ClientSession {
     private let queue: DispatchQueue
     private let pairingStore: PairingStore
     private let idleTimeout: TimeInterval
+    private let helloTimeout: TimeInterval
+    private let maxMessageBytes: Int
     private let logInboundDetails: Bool
     private let onAuthenticated: (String) -> Void
     private let onClosed: (ObjectIdentifier, Bool) -> Void
 
     private var idleTimer: DispatchSourceTimer?
+    private var helloTimer: DispatchSourceTimer?
     private(set) var isAuthenticated = false
     private var isClosed = false
 
@@ -294,6 +310,8 @@ private final class ClientSession {
         queue: DispatchQueue,
         pairingStore: PairingStore,
         idleTimeout: TimeInterval,
+        helloTimeout: TimeInterval,
+        maxMessageBytes: Int,
         logInboundDetails: Bool,
         onAuthenticated: @escaping (String) -> Void,
         onClosed: @escaping (ObjectIdentifier, Bool) -> Void
@@ -303,6 +321,8 @@ private final class ClientSession {
         self.queue = queue
         self.pairingStore = pairingStore
         self.idleTimeout = idleTimeout
+        self.helloTimeout = helloTimeout
+        self.maxMessageBytes = maxMessageBytes
         self.logInboundDetails = logInboundDetails
         self.onAuthenticated = onAuthenticated
         self.onClosed = onClosed
@@ -323,6 +343,7 @@ private final class ClientSession {
             }
             switch state {
             case .ready:
+                self.startHelloTimer()
                 self.resetIdleTimer()
                 self.receiveLoop()
             case .failed(let err):
@@ -347,12 +368,27 @@ private final class ClientSession {
     func close() {
         guard !isClosed else { return }
         isClosed = true
+        helloTimer?.cancel()
+        helloTimer = nil
         idleTimer?.cancel()
         idleTimer = nil
         let wasAuth = isAuthenticated
         isAuthenticated = false
         connection.cancel()
         onClosed(identifier, wasAuth)
+    }
+
+    private func startHelloTimer() {
+        helloTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + helloTimeout)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.isClosed, !self.isAuthenticated else { return }
+            EcoSyncLogger.log("Server", "Closing unauthenticated connection after \(self.helloTimeout)s hello timeout endpoint=\(self.connection.endpoint)")
+            self.close()
+        }
+        timer.resume()
+        helloTimer = timer
     }
 
     private func resetIdleTimer() {
@@ -387,6 +423,12 @@ private final class ClientSession {
     }
 
     private func handleFrame(_ data: Data) {
+        if data.count > maxMessageBytes {
+            EcoSyncLogger.log("Server", "Rejected oversized message (\(data.count) bytes > \(maxMessageBytes))")
+            sendError(code: "MESSAGE_TOO_LARGE", message: "Message exceeds 64 KB limit", fatal: true)
+            return
+        }
+
         let decoder = JSONDecoder()
         guard let header = try? decoder.decode(EnvelopeHeader.self, from: data) else {
             EcoSyncLogger.log("Server", "Received malformed envelope")
@@ -444,6 +486,8 @@ private final class ClientSession {
         switch pairingStore.handleHello(payload) {
         case .paired(let record, let issuedSecret):
             isAuthenticated = true
+            helloTimer?.cancel()
+            helloTimer = nil
             let ok = Envelope(
                 type: .pairOk,
                 payload: PairOkPayload(
@@ -459,6 +503,8 @@ private final class ClientSession {
 
         case .reconnected(let record):
             isAuthenticated = true
+            helloTimer?.cancel()
+            helloTimer = nil
             let ok = Envelope(
                 type: .pairOk,
                 payload: PairOkPayload(
