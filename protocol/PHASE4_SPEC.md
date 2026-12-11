@@ -58,3 +58,19 @@ Sent on connect (and when changed/picked) so Mac's companion preview displays th
 ```
 - Scaled down to max `360×720` JPEG (`<= 42 KB` raw) so the JSON envelope remains well below the 64 KB WebSocket limit.
 
+## 5. `apps_list` & `launch_app` (Launcher Grid)
+- **`apps_list` (Android → Mac, batched):**
+  ```json
+  {
+    "replace": true,
+    "apps": [
+      { "packageName": "com.whatsapp", "appName": "WhatsApp", "iconBase64": "<png-base64>" }
+    ]
+  }
+  ```
+  Sent in small batches (e.g. 10 apps per frame, `<= 45 KB` per envelope) on connect. `replace: true` clears any prior list before appending.
+- **`launch_app` (Mac → Android):**
+  ```json
+  { "packageName": "com.whatsapp" }
+  ```
+

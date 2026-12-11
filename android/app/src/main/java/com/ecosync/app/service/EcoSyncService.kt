@@ -48,6 +48,7 @@ import com.ecosync.app.protocol.EnvelopeHeader
 import com.ecosync.app.protocol.ErrorPayload
 import com.ecosync.app.protocol.FileCompletePayload
 import com.ecosync.app.protocol.FileOfferPayload
+import com.ecosync.app.protocol.LaunchAppPayload
 import com.ecosync.app.protocol.NotifDismissPayload
 import com.ecosync.app.protocol.NotifPostPayload
 import com.ecosync.app.protocol.NotifReplyPayload
@@ -399,6 +400,17 @@ class EcoSyncService : Service() {
         }
     }
 
+    fun syncInstalledAppsNow() {
+        val ws = activeSocket ?: return
+        ioExecutor.execute {
+            val batches = deviceControlManager.readInstalledLauncherAppBatches(batchSize = 10)
+            for (batch in batches) {
+                ws.send(EnvelopeBuilder.buildAppsList(batch))
+            }
+            DiagnosticsLog.record("Apps", "Synced ${batches.sumOf { it.apps.size }} phone apps in ${batches.size} batches")
+        }
+    }
+
     fun setCustomWallpaperUri(uri: android.net.Uri) {
         ioExecutor.execute {
             val wp = deviceControlManager.saveAndEncodeCustomWallpaper(uri) ?: return@execute
@@ -639,6 +651,7 @@ class EcoSyncService : Service() {
                     lastSentDeviceState = initialState
                     webSocket.send(EnvelopeBuilder.buildDeviceState(initialState))
                     syncWallpaperNow()
+                    syncInstalledAppsNow()
                     startHeartbeatLoop(webSocket)
                 }
 
@@ -781,6 +794,23 @@ class EcoSyncService : Service() {
                 "device_control_result" -> {
                     val res = DeviceControlResultPayload.fromJson(header.payload)
                     updateStatus(deviceControlError = if (res.ok) null else (res.error ?: "Mac control failed"))
+                }
+
+                "launch_app" -> {
+                    val launch = LaunchAppPayload.fromJson(header.payload)
+                    try {
+                        val intent = packageManager.getLaunchIntentForPackage(launch.packageName)?.apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (intent != null) {
+                            startActivity(intent)
+                            DiagnosticsLog.record("Apps", "Launched ${launch.packageName}")
+                        } else {
+                            DiagnosticsLog.record("Apps", "No launch intent for ${launch.packageName}")
+                        }
+                    } catch (e: Exception) {
+                        DiagnosticsLog.record("Apps", "Launch failed for ${launch.packageName}: ${e.message}")
+                    }
                 }
             }
         } catch (e: Exception) {

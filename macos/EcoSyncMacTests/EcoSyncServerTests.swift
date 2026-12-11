@@ -1020,6 +1020,20 @@ final class EcoSyncServerTests: XCTestCase {
         )))
         try await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertEqual(receivedWallpaper?.imageBase64, sampleB64)
+
+        var receivedApps: AppsListPayload?
+        server.onAppsList = { receivedApps = $0 }
+        try await client.send(Envelope(type: .appsList, payload: AppsListPayload(
+            replace: true,
+            apps: [PhoneAppInfoPayload(packageName: "com.whatsapp", appName: "WhatsApp", iconBase64: sampleB64)]
+        )))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(receivedApps?.apps.first?.packageName, "com.whatsapp")
+
+        server.sendLaunchApp(LaunchAppPayload(packageName: "com.whatsapp"))
+        let launchEnv: Envelope<LaunchAppPayload> = try await client.receive(Envelope<LaunchAppPayload>.self)
+        XCTAssertEqual(launchEnv.type, .launchApp)
+        XCTAssertEqual(launchEnv.payload.packageName, "com.whatsapp")
         client.close()
     }
 

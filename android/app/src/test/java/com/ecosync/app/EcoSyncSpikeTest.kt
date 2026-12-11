@@ -8,6 +8,7 @@ import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdMatcher
 import com.ecosync.app.protocol.BinaryChunkCodec
+import com.ecosync.app.protocol.AppsListPayload
 import com.ecosync.app.protocol.CallActionPayload
 import com.ecosync.app.protocol.ClipSetPayload
 import com.ecosync.app.protocol.DeviceControlPayload
@@ -15,6 +16,8 @@ import com.ecosync.app.protocol.DeviceControlResultPayload
 import com.ecosync.app.protocol.DeviceStatePayload
 import com.ecosync.app.protocol.EnvelopeBuilder
 import com.ecosync.app.protocol.EnvelopeHeader
+import com.ecosync.app.protocol.LaunchAppPayload
+import com.ecosync.app.protocol.PhoneAppInfoPayload
 import com.ecosync.app.protocol.WallpaperSyncPayload
 import com.ecosync.app.protocol.FileCompletePayload
 import com.ecosync.app.protocol.FileOfferPayload
@@ -599,6 +602,19 @@ class EcoSyncSpikeTest {
         val parsedWp = WallpaperSyncPayload.fromJson(wpEnv.payload)
         assertEquals("/9j/4AAQ", parsedWp.imageBase64)
         assertEquals("abc123", parsedWp.sha256)
+
+        val appsEnv = EnvelopeHeader.parse(
+            EnvelopeBuilder.buildAppsList(
+                AppsListPayload(
+                    replace = true,
+                    apps = listOf(PhoneAppInfoPayload("com.whatsapp", "WhatsApp", "AA==")),
+                ),
+            ),
+        )
+        assertEquals("apps_list", appsEnv.type)
+        assertTrue(appsEnv.payload.getBoolean("replace"))
+        assertEquals("com.whatsapp", appsEnv.payload.getJSONArray("apps").getJSONObject(0).getString("packageName"))
+        assertEquals("com.whatsapp", LaunchAppPayload.fromJson(org.json.JSONObject().put("packageName", "com.whatsapp")).packageName)
     }
 }
 

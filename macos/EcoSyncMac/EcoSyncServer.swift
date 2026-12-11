@@ -48,6 +48,7 @@ final class EcoSyncServer: @unchecked Sendable {
     var onDeviceControl: ((DeviceControlPayload) -> Void)?
     var onDeviceControlResult: ((DeviceControlResultPayload) -> Void)?
     var onWallpaperSync: ((WallpaperSyncPayload) -> Void)?
+    var onAppsList: ((AppsListPayload) -> Void)?
 
     init(
         identity: SecIdentity,
@@ -229,6 +230,15 @@ final class EcoSyncServer: @unchecked Sendable {
             guard let self else { return }
             for session in self.activeConnections.values where session.isAuthenticated {
                 session.sendEnvelope(Envelope(type: .deviceControlResult, payload: payload))
+            }
+        }
+    }
+
+    func sendLaunchApp(_ payload: LaunchAppPayload) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for session in self.activeConnections.values where session.isAuthenticated {
+                session.sendEnvelope(Envelope(type: .launchApp, payload: payload))
             }
         }
     }
@@ -424,6 +434,9 @@ final class EcoSyncServer: @unchecked Sendable {
             onWallpaperSync: { [weak self] payload in
                 self?.onWallpaperSync?(payload)
             },
+            onAppsList: { [weak self] payload in
+                self?.onAppsList?(payload)
+            },
             onClosed: { [weak self] sessionId, wasAuth in
                 self?.activeConnections.removeValue(forKey: sessionId)
                 if wasAuth {
@@ -459,6 +472,7 @@ private final class ClientSession {
     private let onDeviceControl: (DeviceControlPayload) -> Void
     private let onDeviceControlResult: (DeviceControlResultPayload) -> Void
     private let onWallpaperSync: (WallpaperSyncPayload) -> Void
+    private let onAppsList: (AppsListPayload) -> Void
     private let onClosed: (ObjectIdentifier, Bool) -> Void
 
     private var idleTimer: DispatchSourceTimer?
@@ -485,6 +499,7 @@ private final class ClientSession {
         onDeviceControl: @escaping (DeviceControlPayload) -> Void,
         onDeviceControlResult: @escaping (DeviceControlResultPayload) -> Void,
         onWallpaperSync: @escaping (WallpaperSyncPayload) -> Void,
+        onAppsList: @escaping (AppsListPayload) -> Void,
         onClosed: @escaping (ObjectIdentifier, Bool) -> Void
     ) {
         self.connection = connection
@@ -506,6 +521,7 @@ private final class ClientSession {
         self.onDeviceControl = onDeviceControl
         self.onDeviceControlResult = onDeviceControlResult
         self.onWallpaperSync = onWallpaperSync
+        self.onAppsList = onAppsList
         self.onClosed = onClosed
     }
 
@@ -793,7 +809,13 @@ private final class ClientSession {
                 onWallpaperSync(env.payload)
             }
 
-        case .pairOk, .pong, .error, .notifReply, .callAction:
+        case .appsList:
+            guard isAuthenticated else { return }
+            if let env = try? decoder.decode(Envelope<AppsListPayload>.self, from: data) {
+                onAppsList(env.payload)
+            }
+
+        case .pairOk, .pong, .error, .notifReply, .callAction, .launchApp:
             sendError(code: "BAD_ENVELOPE", message: "Unexpected message type \(header.type)", fatal: false)
         }
     }

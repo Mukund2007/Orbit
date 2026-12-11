@@ -4,18 +4,22 @@ import android.app.WallpaperManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.util.Base64
+import com.ecosync.app.protocol.AppsListPayload
 import com.ecosync.app.protocol.BinaryChunkCodec
 import com.ecosync.app.protocol.DeviceControlPayload
 import com.ecosync.app.protocol.DeviceStatePayload
+import com.ecosync.app.protocol.PhoneAppInfoPayload
 import com.ecosync.app.protocol.WallpaperSyncPayload
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -232,5 +236,47 @@ class DeviceControlManager(private val appContext: Context) {
             }
         }
         return currentState() to error
+    }
+
+    fun readInstalledLauncherAppBatches(batchSize: Int = 10): List<AppsListPayload> {
+        val pm = appContext.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val activities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(mainIntent, 0)
+        }
+        val seen = HashSet<String>()
+        val items = mutableListOf<PhoneAppInfoPayload>()
+        for (ri in activities) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (!seen.add(pkg)) continue
+            val label = ri.loadLabel(pm)?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: pkg
+            val iconB64 = try {
+                encodeIconToBase64(ri.loadIcon(pm))
+            } catch (_: Exception) {
+                ""
+            }
+            items.add(PhoneAppInfoPayload(packageName = pkg, appName = label, iconBase64 = iconB64))
+        }
+        items.sortBy { it.appName.lowercase() }
+        if (items.isEmpty()) return emptyList()
+        return items.chunked(batchSize.coerceAtLeast(1)).mapIndexed { idx, chunk ->
+            AppsListPayload(replace = idx == 0, apps = chunk)
+        }
+    }
+
+    private fun encodeIconToBase64(drawable: Drawable): String {
+        val size = 48
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(canvas)
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+        return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 }

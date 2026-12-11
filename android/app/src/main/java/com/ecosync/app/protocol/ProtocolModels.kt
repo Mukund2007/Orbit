@@ -279,6 +279,27 @@ data class WallpaperSyncPayload(
     }
 }
 
+data class PhoneAppInfoPayload(
+    val packageName: String,
+    val appName: String,
+    val iconBase64: String,
+)
+
+data class AppsListPayload(
+    val replace: Boolean,
+    val apps: List<PhoneAppInfoPayload>,
+)
+
+data class LaunchAppPayload(
+    val packageName: String,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): LaunchAppPayload = LaunchAppPayload(
+            packageName = obj.getString("packageName"),
+        )
+    }
+}
+
 object NotificationSanitizer {
     const val SELF_PACKAGE = "com.ecosync.app"
     private const val SENSITIVE_HIDDEN_PLACEHOLDER = "Sensitive notification content hidden"
@@ -529,6 +550,24 @@ object EnvelopeBuilder {
             put("sha256", wallpaper.sha256)
         }
         return wrap("wallpaper_sync", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
+    }
+
+    fun buildAppsList(appsList: AppsListPayload): String {
+        val arr = org.json.JSONArray()
+        for (app in appsList.apps) {
+            arr.put(
+                JSONObject().apply {
+                    put("packageName", app.packageName)
+                    put("appName", app.appName)
+                    put("iconBase64", app.iconBase64)
+                },
+            )
+        }
+        val payload = JSONObject().apply {
+            put("replace", appsList.replace)
+            put("apps", arr)
+        }
+        return wrap("apps_list", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }
 
     private fun wrap(type: String, payload: JSONObject, id: String, ts: Long): String {

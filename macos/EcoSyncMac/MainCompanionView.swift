@@ -32,6 +32,7 @@ struct MainCompanionView: View {
     @State private var showSoundPopover: Bool = false
     @State private var isEditingPhoneName: Bool = false
     @State private var phoneNameDraft: String = ""
+    @State private var appSearchQuery: String = ""
     @State private var isDropTargeted: Bool = false
 
     var body: some View {
@@ -667,96 +668,110 @@ struct MainCompanionView: View {
         .background((isEnding ? Color.red : Color.green).opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    // MARK: - Controls & Files Tab
+    // MARK: - Apps Grid Tab (Middle Tab)
+
+    private var filteredPhoneApps: [PhoneAppItem] {
+        let q = appSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return appState.phoneApps }
+        return appState.phoneApps.filter {
+            $0.appName.localizedCaseInsensitiveContains(q) ||
+                $0.packageName.localizedCaseInsensitiveContains(q)
+        }
+    }
 
     private var controlsTabView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                // Phone Sound Card
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Label("Phone Sound", systemImage: appState.phoneMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .font(.headline)
-                        Spacer()
-                        Text("\(Int((appState.phoneVolume * 100).rounded()))%")
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Button(appState.phoneMuted ? "Unmute" : "Mute") {
-                            appState.setPhoneMuted(!appState.phoneMuted)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    }
-
-                    Slider(
-                        value: Binding(
-                            get: { appState.phoneVolume },
-                            set: { appState.setPhoneVolume($0) }
-                        ),
-                        in: 0.0...1.0
-                    )
-                    .disabled(!appState.isConnected)
-
-                    Picker(
-                        "Ringer Mode",
-                        selection: Binding(
-                            get: { appState.phoneRingerMode },
-                            set: { appState.setPhoneRingerMode($0) }
-                        )
+        ZStack(alignment: .bottom) {
+            if appState.phoneApps.isEmpty {
+                VStack(spacing: 12) {
+                    Spacer()
+                    Image(systemName: "square.grid.2x2")
+                        .font(.system(size: 48))
+                        .foregroundStyle(Color.white.opacity(0.18))
+                    Text(appState.isConnected ? "Loading phone apps…" : "Connect your phone to view apps")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer()
+                }
+            } else {
+                ScrollView {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 84, maximum: 96), spacing: 12)],
+                        spacing: 12
                     ) {
-                        Text("Normal").tag("normal")
-                        Text("Vibrate").tag("vibrate")
-                        Text("Silent").tag("silent")
-                    }
-                    .pickerStyle(.segmented)
-                    .disabled(!appState.isConnected)
+                        ForEach(filteredPhoneApps) { app in
+                            Button {
+                                appState.launchPhoneApp(app.packageName)
+                            } label: {
+                                VStack(spacing: 7) {
+                                    Group {
+                                        if let icon = app.icon {
+                                            Image(nsImage: icon)
+                                                .resizable()
+                                                .scaledToFit()
+                                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                        } else {
+                                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                                .fill(Color.white.opacity(0.12))
+                                                .overlay(
+                                                    Image(systemName: "app.fill")
+                                                        .font(.title2)
+                                                        .foregroundStyle(.secondary)
+                                                )
+                                        }
+                                    }
+                                    .frame(width: 46, height: 46)
 
-                    if let err = appState.phoneControlError {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-                .padding(16)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
-
-                // File Transfer Card
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Label("File Transfer", systemImage: "doc.badge.arrow.up")
-                            .font(.headline)
-                        Spacer()
-                        Button("Choose File…") {
-                            appState.pickAndSendFile()
+                                    Text(app.appName)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.9))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .padding(.horizontal, 6)
+                                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help("Open \(app.appName) on phone")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(!appState.isConnected)
                     }
-
-                    if let tx = appState.transferProgress, tx.totalBytes > 0 {
-                        let pct = Double(tx.bytesTransferred) / Double(tx.totalBytes)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("\(tx.isOutbound ? "Sending" : "Receiving") \(tx.fileName) (\(Int(pct * 100))%)")
-                                .font(.caption)
-                            ProgressView(value: pct)
-                        }
-                    } else if let lastFile = appState.lastReceivedFileName {
-                        Text("Last received: \(lastFile)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text(appState.isConnected ? "Send files to your Android device's Downloads/EcoSync folder." : "Connect your phone to transfer files.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 72)
                 }
-                .padding(16)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
             }
-            .padding(24)
+
+            // Floating Search Apps Bar
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                TextField("Search Apps", text: $appSearchQuery)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                if !appSearchQuery.isEmpty {
+                    Button {
+                        appSearchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(width: 240)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+            .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+            .padding(.bottom, 16)
         }
     }
 

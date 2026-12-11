@@ -3,6 +3,13 @@ import Observation
 import AppKit
 import UniformTypeIdentifiers
 
+struct PhoneAppItem: Identifiable {
+    let packageName: String
+    let appName: String
+    let icon: NSImage?
+    var id: String { packageName }
+}
+
 @Observable
 @MainActor
 final class AppState {
@@ -136,6 +143,7 @@ final class AppState {
     var phoneBatteryPercent: Int?
     var phoneIsCharging: Bool = false
     var phoneWallpaperImage: NSImage?
+    var phoneApps: [PhoneAppItem] = []
     var hasPhoneDeviceState: Bool = false
     var phoneControlError: String?
 
@@ -330,6 +338,11 @@ final class AppState {
                     self?.applyPhoneWallpaper(payload)
                 }
             }
+            srv.onAppsList = { [weak self] payload in
+                Task { @MainActor in
+                    self?.applyAppsList(payload)
+                }
+            }
 
             srv.onConnectionStateChange = { [weak self] connected, deviceName in
                 Task { @MainActor [weak self] in
@@ -421,7 +434,30 @@ final class AppState {
         customPhoneName = ""
         transferProgress = nil
         phoneWallpaperImage = nil
+        phoneApps = []
         Self.deleteSavedWallpaper()
+    }
+
+    func launchPhoneApp(_ packageName: String) {
+        server?.sendLaunchApp(LaunchAppPayload(packageName: packageName))
+    }
+
+    private func applyAppsList(_ payload: AppsListPayload) {
+        var existing: [String: PhoneAppItem] = payload.replace
+            ? [:]
+            : Dictionary(uniqueKeysWithValues: phoneApps.map { ($0.packageName, $0) })
+
+        for app in payload.apps {
+            let icon = Data(base64Encoded: app.iconBase64).flatMap { NSImage(data: $0) }
+            existing[app.packageName] = PhoneAppItem(
+                packageName: app.packageName,
+                appName: app.appName,
+                icon: icon
+            )
+        }
+        phoneApps = existing.values.sorted {
+            $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending
+        }
     }
 
     func sendQuickReply(notifId: String, text: String) {
