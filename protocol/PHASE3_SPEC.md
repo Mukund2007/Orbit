@@ -19,13 +19,15 @@
   "canReply": true,
   "replyLabel": "Reply",
   "isCall": false,
-  "callState": "ringing | active | null",
-  "callConnectedAtMs": 1733550005000
+  "callState": "ringing | dialing | active | null",
+  "callConnectedAtMs": 1733550005000,
+  "callElapsedMs": 1200
 }
 ```
 - `title` is capped at 256 characters; `text` is capped at 2,048 characters (keeping total envelope well under 64 KB).
-- `isCall`: `true` when `Notification.CATEGORY_CALL` is detected and Answer/Decline/Hang-up actions are available.
-- `callState`: `"ringing"` (show Answer/Decline) or `"active"` (show live ticking call duration from `callConnectedAtMs` + End Call).
+- `isCall`: `true` when `Notification.CATEGORY_CALL` or `Notification.CallStyle` is detected and call actions/type are present.
+- `callState`: `"ringing"` (show Answer/Decline), `"dialing"` (outgoing before remote pickup; show End without active timer), or `"active"` (show live ticking call duration + End Call).
+- `callConnectedAtMs` & `callElapsedMs`: `callConnectedAtMs` comes from Android's call connect time (`Notification.when` when transitioning to ongoing, even when `EXTRA_SHOW_CHRONOMETER` is unset on OEM dialers); `callElapsedMs` lets Mac anchor its local timer to eliminate cross-device clock skew.
 - **Privacy / Logging:** Never log `title`, `text`, or `replyText`; log only `type`, `id`, and `packageName`.
 
 ### 1.2 `notif_dismiss` (Android ↔ Mac)
@@ -57,14 +59,27 @@
 
 ---
 
-## 2. Incoming Call Controls (`call_action`)
+## 2. Incoming & Ongoing Call Controls (`call_action`, `call_action_result`)
 
-### `call_action` (Mac → Android)
+### 2.1 `call_action` (Mac → Android)
 ```json
 {
   "notifId": "sha256-of-sbn-key",
-  "action": "answer | decline"
+  "action": "answer | decline | end"
 }
 ```
-- Android triggers the matching `Notification.Action` (`PendingIntent`) on the active `CATEGORY_CALL` notification (works for both the Phone dialer and VoIP calls such as WhatsApp/Meet), and optionally falls back to `TelecomManager` (`ANSWER_PHONE_CALLS`) when available.
+- For system dialer notifications (e.g., `com.samsung.android.incallui`, `com.google.android.dialer`) or when a `PendingIntent` is an Activity launcher (`PendingIntent.isActivity`), Android invokes `TelecomManager.acceptRingingCall()` / `TelecomManager.endCall()` (`ANSWER_PHONE_CALLS`) **first**, because OEM `CallStyle` hang-up `PendingIntent`s may only launch an Activity instead of ending the call.
+- For VoIP apps that expose non-activity Broadcast/Service `PendingIntent`s (e.g., WhatsApp/Meet), Android triggers the `PendingIntent` first and falls back to `TelecomManager` if needed.
+- Mac keeps the call card in `"connecting"` / `"ending"` until Android sends `call_action_result` / `notif_dismiss` rather than dismissing prematurely on click.
+
+### 2.2 `call_action_result` (Android → Mac)
+```json
+{
+  "notifId": "sha256-of-sbn-key",
+  "action": "answer | decline | end",
+  "ok": true,
+  "error": null
+}
+```
+- If `ok` is `false`, Mac reverts `"connecting"` / `"ending"` back to the live call state and surfaces `error` instead of hiding the HUD or recording a false disconnect.
 - **Platform Limitation (Audio Routing):** Cellular PSTN call audio (`USAGE_VOICE_COMMUNICATION`) cannot be captured or injected over Wi-Fi by third-party Android apps (`AudioPlaybackCapture` excludes voice calls). Answering from Mac answers the call on the phone itself (or speaker/Bluetooth headset if connected).
