@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.ecosync.app.diagnostics.DiagnosticsLog
@@ -26,11 +27,39 @@ data class TransferProgress(
     val isOutbound: Boolean,
 )
 
-class AndroidFileTransferManager(
-    private val context: Context,
+class AndroidFileTransferManager private constructor(
+    private val context: Context?,
+    private val tempDir: File,
     private val onProgress: (TransferProgress?) -> Unit,
     private val onFileSaved: (String) -> Unit,
+    private val maxInFlightBytes: Long = DEFAULT_MAX_IN_FLIGHT_BYTES,
+    private val freeSpaceProvider: () -> Long = { queryAvailableBytes(tempDir) },
 ) {
+    constructor(
+        context: Context,
+        onProgress: (TransferProgress?) -> Unit,
+        onFileSaved: (String) -> Unit,
+    ) : this(
+        context = context.applicationContext,
+        tempDir = context.applicationContext.cacheDir,
+        onProgress = onProgress,
+        onFileSaved = onFileSaved,
+        maxInFlightBytes = DEFAULT_MAX_IN_FLIGHT_BYTES,
+        freeSpaceProvider = { queryAvailableBytes(context.applicationContext.cacheDir) },
+    )
+
+    internal constructor(
+        tempDir: File,
+        maxInFlightBytes: Long = DEFAULT_MAX_IN_FLIGHT_BYTES,
+        freeSpaceProvider: () -> Long = { queryAvailableBytes(tempDir) },
+    ) : this(
+        context = null,
+        tempDir = tempDir,
+        onProgress = {},
+        onFileSaved = {},
+        maxInFlightBytes = maxInFlightBytes,
+        freeSpaceProvider = freeSpaceProvider,
+    )
     private data class InboundTx(
         val id: UUID,
         val fileName: String,
@@ -53,6 +82,10 @@ class AndroidFileTransferManager(
     private val inbound = ConcurrentHashMap<UUID, InboundTx>()
     private val outbound = ConcurrentHashMap<UUID, OutboundTx>()
 
+    init {
+        cleanupStaleTempFiles(tempDir)
+    }
+
     fun handleOffer(offer: FileOfferPayload): Pair<Boolean, String?> {
         val uuid = try {
             UUID.fromString(offer.transferId)
@@ -62,8 +95,20 @@ class AndroidFileTransferManager(
         if (offer.sizeBytes < 0 || offer.sizeBytes > EcoSyncProtocol.MAX_FILE_SIZE_BYTES) {
             return false to "too_large"
         }
+        val freeBytes = freeSpaceProvider()
+        if (freeBytes < offer.sizeBytes + FREE_SPACE_HEADROOM_BYTES) {
+            DiagnosticsLog.record("File", "Rejected offer: insufficient disk space ($freeBytes bytes free)")
+            return false to "insufficient_space"
+        }
+
+        val currentInFlight = inbound.values.sumOf { it.sizeBytes }
+        if (currentInFlight + offer.sizeBytes > maxInFlightBytes) {
+            DiagnosticsLog.record("File", "Rejected offer: in-flight cap exceeded")
+            return false to "busy"
+        }
+
         val safeName = BinaryChunkCodec.sanitizeFileName(offer.fileName)
-        val tempFile = File(context.cacheDir, "ecosync_${uuid}.part")
+        val tempFile = File(tempDir, "ecosync_${uuid}.part")
         return try {
             val raf = RandomAccessFile(tempFile, "rw")
             inbound[uuid] = InboundTx(
@@ -84,14 +129,32 @@ class AndroidFileTransferManager(
         }
     }
 
-    fun handleBinaryChunk(bytes: ByteArray) {
-        val decoded = BinaryChunkCodec.decode(bytes) ?: return
-        val tx = inbound[decoded.transferId] ?: return
+    fun handleBinaryChunk(bytes: ByteArray): Boolean {
+        val decoded = BinaryChunkCodec.decode(bytes) ?: return false
+        val tx = inbound[decoded.transferId] ?: return false
         synchronized(tx) {
-            try {
+            val chunkLen = decoded.chunk.size.toLong()
+            val endOffset = decoded.offset + chunkLen
+            if (decoded.offset < 0 ||
+                decoded.offset != tx.bytesWritten ||
+                endOffset > tx.sizeBytes ||
+                chunkLen <= 0L
+            ) {
+                DiagnosticsLog.record("File", "Rejected invalid chunk offset=${decoded.offset} len=$chunkLen expected=${tx.bytesWritten} size=${tx.sizeBytes}")
+                inbound.remove(decoded.transferId)
+                try {
+                    tx.raf.close()
+                } catch (_: Exception) {
+                }
+                tx.tempFile.delete()
+                onProgress(null)
+                return false
+            }
+
+            return try {
                 tx.raf.seek(decoded.offset)
                 tx.raf.write(decoded.chunk)
-                tx.bytesWritten += decoded.chunk.size
+                tx.bytesWritten += chunkLen
                 onProgress(
                     TransferProgress(
                         transferId = decoded.transferId.toString(),
@@ -101,8 +164,17 @@ class AndroidFileTransferManager(
                         isOutbound = false,
                     ),
                 )
+                true
             } catch (e: Exception) {
                 DiagnosticsLog.record("File", "Chunk write error: ${e.message}")
+                inbound.remove(decoded.transferId)
+                try {
+                    tx.raf.close()
+                } catch (_: Exception) {
+                }
+                tx.tempFile.delete()
+                onProgress(null)
+                false
             }
         }
     }
@@ -146,7 +218,7 @@ class AndroidFileTransferManager(
     }
 
     fun prepareOutbound(uri: Uri): FileOfferPayload? {
-        val cr = context.contentResolver
+        val cr = context?.contentResolver ?: return null
         var displayName = "ecosync_file"
         var size = -1L
         cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
@@ -198,7 +270,8 @@ class AndroidFileTransferManager(
         }
         val tx = outbound.remove(uuid) ?: return
         try {
-            context.contentResolver.openInputStream(tx.uri)?.use { input ->
+            val cr = context?.contentResolver ?: throw IllegalStateException("No context")
+            cr.openInputStream(tx.uri)?.use { input ->
                 val buf = ByteArray(EcoSyncProtocol.MAX_FILE_CHUNK_BYTES)
                 var offset = 0L
                 while (true) {
@@ -244,6 +317,7 @@ class AndroidFileTransferManager(
     }
 
     private fun saveToDownloads(tempFile: File, fileName: String, mimeType: String) {
+        val ctx = context ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -251,7 +325,7 @@ class AndroidFileTransferManager(
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/EcoSync")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val resolver = context.contentResolver
+            val resolver = ctx.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: throw IllegalStateException("MediaStore insert failed")
             resolver.openOutputStream(uri)?.use { out ->
@@ -264,8 +338,22 @@ class AndroidFileTransferManager(
             @Suppress("DEPRECATION")
             val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "EcoSync")
             dir.mkdirs()
-            tempFile.copyTo(File(dir, fileName), overwrite = true)
+            val dest = uniqueFile(dir, fileName)
+            tempFile.copyTo(dest, overwrite = false)
         }
+    }
+
+    private fun uniqueFile(dir: File, fileName: String): File {
+        var candidate = File(dir, fileName)
+        if (!candidate.exists()) return candidate
+        val dotIdx = fileName.lastIndexOf('.')
+        val stem = if (dotIdx > 0) fileName.substring(0, dotIdx) else fileName
+        val ext = if (dotIdx > 0) fileName.substring(dotIdx) else ""
+        for (i in 1..999) {
+            candidate = File(dir, "$stem ($i)$ext")
+            if (!candidate.exists()) return candidate
+        }
+        return File(dir, "${UUID.randomUUID()}_$fileName")
     }
 
     private fun sha256File(file: File): String {
@@ -279,5 +367,26 @@ class AndroidFileTransferManager(
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_IN_FLIGHT_BYTES = 524_288_000L // 500 MB
+        const val FREE_SPACE_HEADROOM_BYTES = 67_108_864L    // 64 MB
+
+        fun cleanupStaleTempFiles(cacheDir: File) {
+            cacheDir.listFiles()?.forEach { f ->
+                if (f.name.startsWith("ecosync_") && f.name.endsWith(".part")) {
+                    f.delete()
+                }
+            }
+        }
+
+        fun queryAvailableBytes(dir: File): Long {
+            return try {
+                StatFs(dir.absolutePath).availableBytes
+            } catch (_: Exception) {
+                Long.MAX_VALUE
+            }
+        }
     }
 }

@@ -80,7 +80,7 @@ data class ServiceStatusSnapshot(
     val lastHeartbeatMs: Long? = null,
     val lastLatencyMs: Long? = null,
     val backoffAttempt: Int = 0,
-    val autoSyncClipboard: Boolean = true,
+    val autoSyncClipboard: Boolean = false,
     val transferProgress: TransferProgress? = null,
     val lastReceivedFileName: String? = null,
 )
@@ -305,12 +305,12 @@ class EcoSyncService : Service() {
     fun sendCurrentClipboard() {
         val ws = activeSocket ?: return
         mainHandler.post {
-            val clip = clipboardHelper.readSystemClipboard(applicationContext) ?: return@post
-            val msg = EnvelopeBuilder.buildClipSet(clip)
-            EcoSyncLogger.logEnvelope("SEND", "clip_set", "clip")
-            if (ws.send(msg)) {
-                DiagnosticsLog.record("Clip", "Sent clipboard (${clip.text.length} chars)")
-            }
+                val clip = clipboardHelper.readSystemClipboard(applicationContext) ?: return@post
+                val msg = EnvelopeBuilder.buildClipSet(clip)
+                EcoSyncLogger.logEnvelope("SEND", "clip_set", "clip")
+                if (ws.send(msg)) {
+                    DiagnosticsLog.record("Clip", "Sent clipboard type=${clip.mimeType} bytes=${clip.text.toByteArray(Charsets.UTF_8).size}")
+                }
         }
     }
 
@@ -555,7 +555,7 @@ class EcoSyncService : Service() {
                     val clip = ClipSetPayload.fromJson(header.payload)
                     mainHandler.post {
                         if (clipboardHelper.applyToSystemClipboard(applicationContext, clip)) {
-                            DiagnosticsLog.record("Clip", "Applied Mac clipboard (${clip.text.length} chars)")
+                            DiagnosticsLog.record("Clip", "Applied Mac clipboard type=${clip.mimeType} bytes=${clip.text.toByteArray(Charsets.UTF_8).size}")
                         }
                     }
                 }

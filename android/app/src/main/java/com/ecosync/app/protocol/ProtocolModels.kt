@@ -173,12 +173,28 @@ object BinaryChunkCodec {
         return DecodedChunk(UUID(msb, lsb), offset, payload)
     }
 
-    fun sanitizeFileName(raw: String): String {
-        val base = raw.substringAfterLast('/').substringAfterLast('\\').trim()
-        if (base.isEmpty() || base == "." || base == "..") {
+    fun sanitizeFileName(raw: String, maxLength: Int = 128): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+        val noControl = buildString(base.length) {
+            for (ch in base) {
+                if (ch.code >= 0x20 && ch.code != 0x7F) append(ch)
+            }
+        }
+        var cleaned = noControl.trim().trimStart('.')
+        cleaned = cleaned.trim()
+        if (cleaned.isEmpty()) {
             return "ecosync_file_${System.currentTimeMillis()}"
         }
-        return base
+        if (cleaned.length > maxLength) {
+            val dotIdx = cleaned.lastIndexOf('.')
+            if (dotIdx > 0 && cleaned.length - dotIdx <= maxLength - 1) {
+                val ext = cleaned.substring(dotIdx)
+                val stem = cleaned.substring(0, maxLength - ext.length)
+                return "$stem$ext"
+            }
+            return cleaned.take(maxLength)
+        }
+        return cleaned
     }
 
     fun sha256Hex(bytes: ByteArray): String {

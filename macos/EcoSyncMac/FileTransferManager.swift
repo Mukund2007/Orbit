@@ -10,6 +10,9 @@ struct FileTransferProgress: Equatable {
 }
 
 final class FileTransferManager: @unchecked Sendable {
+    static let defaultMaxInFlightBytes: Int64 = 524_288_000 // 500 MB
+    static let freeSpaceHeadroomBytes: Int64 = 67_108_864   // 64 MB safety headroom
+
     private struct InboundTransfer {
         let transferId: UUID
         let fileName: String
@@ -30,13 +33,21 @@ final class FileTransferManager: @unchecked Sendable {
 
     private let lock = NSLock()
     private let destinationDir: URL
+    private let tempDir: URL
+    private let maxInFlightBytes: Int64
+    private let freeSpaceProvider: () -> Int64?
     private var inbound: [UUID: InboundTransfer] = [:]
     private var outbound: [UUID: OutboundTransfer] = [:]
 
     var onProgress: ((FileTransferProgress?) -> Void)?
     var onFileReceived: ((URL) -> Void)?
 
-    init(destinationDir: URL? = nil) {
+    init(
+        destinationDir: URL? = nil,
+        tempDir: URL = FileManager.default.temporaryDirectory,
+        maxInFlightBytes: Int64 = FileTransferManager.defaultMaxInFlightBytes,
+        freeSpaceProvider: (() -> Int64?)? = nil
+    ) {
         if let destinationDir {
             self.destinationDir = destinationDir
         } else {
@@ -44,6 +55,11 @@ final class FileTransferManager: @unchecked Sendable {
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
             self.destinationDir = downloads.appendingPathComponent("EcoSync", isDirectory: true)
         }
+        self.tempDir = tempDir
+        self.maxInFlightBytes = maxInFlightBytes
+        let dirForSpace = self.destinationDir
+        self.freeSpaceProvider = freeSpaceProvider ?? { Self.availableDiskSpace(for: dirForSpace) }
+        Self.cleanupStaleTempFiles(in: tempDir)
     }
 
     // MARK: - Inbound
@@ -56,13 +72,22 @@ final class FileTransferManager: @unchecked Sendable {
             return .failure(FileRejectPayload(transferId: offer.transferId, reason: "too_large"))
         }
 
+        if let freeBytes = freeSpaceProvider(), freeBytes < (offer.sizeBytes + Self.freeSpaceHeadroomBytes) {
+            EcoSyncLogger.log("File", "Rejected offer: insufficient disk space (\(freeBytes) bytes free)")
+            return .failure(FileRejectPayload(transferId: offer.transferId, reason: "insufficient_space"))
+        }
+
         let safeName = BinaryChunkCodec.sanitizeFileName(offer.fileName)
-        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("ecosync_\(uuid.uuidString).part")
+        let tempURL = tempDir.appendingPathComponent("ecosync_\(uuid.uuidString).part")
         FileManager.default.createFile(atPath: tempURL.path, contents: nil)
 
         do {
             let handle = try FileHandle(forWritingTo: tempURL)
-            lock.withLock {
+            let capExceeded: Bool = lock.withLock {
+                let currentInFlight = inbound.values.reduce(Int64(0)) { $0 + $1.sizeBytes }
+                if currentInFlight + offer.sizeBytes > maxInFlightBytes {
+                    return true
+                }
                 inbound[uuid] = InboundTransfer(
                     transferId: uuid,
                     fileName: safeName,
@@ -71,7 +96,15 @@ final class FileTransferManager: @unchecked Sendable {
                     tempURL: tempURL,
                     handle: handle
                 )
+                return false
             }
+            if capExceeded {
+                try? handle.close()
+                try? FileManager.default.removeItem(at: tempURL)
+                EcoSyncLogger.log("File", "Rejected offer: in-flight cap exceeded")
+                return .failure(FileRejectPayload(transferId: offer.transferId, reason: "busy"))
+            }
+
             EcoSyncLogger.log("File", "Accepted inbound offer file=\(safeName) size=\(offer.sizeBytes)")
             onProgress?(FileTransferProgress(
                 transferId: offer.transferId,
@@ -87,19 +120,37 @@ final class FileTransferManager: @unchecked Sendable {
         }
     }
 
-    func handleBinaryChunk(_ data: Data) {
+    @discardableResult
+    func handleBinaryChunk(_ data: Data) -> Bool {
         guard let decoded = BinaryChunkCodec.decode(data) else {
             EcoSyncLogger.log("File", "Dropped malformed binary chunk (\(data.count) bytes)")
-            return
+            return false
         }
         var progress: FileTransferProgress?
+        var invalidTx: InboundTransfer?
+        var accepted = false
+
         lock.withLock {
             guard var tx = inbound[decoded.transferId] else { return }
+            let chunkLen = Int64(decoded.chunk.count)
+            let endOffset = Int64(decoded.offset) + chunkLen
+
+            // Reject out-of-bounds or overlapping/out-of-order chunks
+            guard decoded.offset <= UInt64(tx.sizeBytes),
+                  Int64(decoded.offset) == tx.bytesWritten,
+                  endOffset <= tx.sizeBytes,
+                  chunkLen > 0 else {
+                EcoSyncLogger.log("File", "Rejected invalid chunk offset=\(decoded.offset) len=\(chunkLen) expected=\(tx.bytesWritten) size=\(tx.sizeBytes)")
+                invalidTx = inbound.removeValue(forKey: decoded.transferId)
+                return
+            }
+
             do {
                 try tx.handle.seek(toOffset: decoded.offset)
                 try tx.handle.write(contentsOf: decoded.chunk)
-                tx.bytesWritten += Int64(decoded.chunk.count)
+                tx.bytesWritten += chunkLen
                 inbound[decoded.transferId] = tx
+                accepted = true
                 progress = FileTransferProgress(
                     transferId: decoded.transferId.uuidString.lowercased(),
                     fileName: tx.fileName,
@@ -109,11 +160,20 @@ final class FileTransferManager: @unchecked Sendable {
                 )
             } catch {
                 EcoSyncLogger.log("File", "Chunk write failed: \(error)")
+                invalidTx = inbound.removeValue(forKey: decoded.transferId)
             }
+        }
+
+        if let invalidTx {
+            try? invalidTx.handle.close()
+            try? FileManager.default.removeItem(at: invalidTx.tempURL)
+            onProgress?(nil)
+            return false
         }
         if let progress {
             onProgress?(progress)
         }
+        return accepted
     }
 
     func handleComplete(_ complete: FileCompletePayload) -> Bool {
@@ -263,6 +323,28 @@ final class FileTransferManager: @unchecked Sendable {
             }
         }
         return destinationDir.appendingPathComponent("\(UUID().uuidString)_\(fileName)")
+    }
+
+    static func cleanupStaleTempFiles(in tempDir: URL) {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil) else { return }
+        for url in items where url.lastPathComponent.hasPrefix("ecosync_") && url.pathExtension == "part" {
+            try? fm.removeItem(at: url)
+        }
+    }
+
+    static func availableDiskSpace(for directory: URL) -> Int64? {
+        let probe = FileManager.default.fileExists(atPath: directory.path)
+            ? directory
+            : FileManager.default.homeDirectoryForCurrentUser
+        let values = try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let important = values?.volumeAvailableCapacityForImportantUsage {
+            return important
+        }
+        if let regular = values?.volumeAvailableCapacity {
+            return Int64(regular)
+        }
+        return nil
     }
 
     static func sha256File(at url: URL) throws -> String {

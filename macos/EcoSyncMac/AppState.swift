@@ -20,7 +20,7 @@ final class AppState {
     var isPairWindowOpen: Bool = false
     var recentEvents: [EcoSyncLogEntry] = []
 
-    var autoSyncClipboard: Bool = true {
+    var autoSyncClipboard: Bool = false {
         didSet { clipboardMonitor?.isEnabled = autoSyncClipboard }
     }
     var transferProgress: FileTransferProgress?

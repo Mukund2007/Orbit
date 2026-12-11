@@ -2,6 +2,7 @@ package com.ecosync.app
 
 import com.ecosync.app.data.ClipboardSyncHelper
 import com.ecosync.app.diagnostics.DiagnosticsRingBuffer
+import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdMatcher
@@ -241,6 +242,74 @@ class EcoSyncSpikeTest {
         assertEquals(49_152L, decoded.offset)
         assertEquals("android-chunk-bytes", String(decoded.chunk))
         assertEquals("photo.jpg", BinaryChunkCodec.sanitizeFileName("../../path/photo.jpg"))
+        assertEquals("secretfile.txt", BinaryChunkCodec.sanitizeFileName("...secret\u0007\nfile.txt"))
+        val longName = "a".repeat(200) + ".pdf"
+        val sanitized = BinaryChunkCodec.sanitizeFileName(longName)
+        assertTrue(sanitized.length <= 128)
+        assertTrue(sanitized.endsWith(".pdf"))
+    }
+
+    @Test
+    fun sensitiveClipboardFlagIsSkipped() {
+        val helper = ClipboardSyncHelper("android-self")
+        assertEquals(null, helper.prepareLocalClip("otp-123456", isSensitive = true))
+        val normal = helper.prepareLocalClip("normal text", isSensitive = false)
+        assertTrue(normal != null)
+    }
+
+    @Test
+    fun androidFileTransferHardeningChecks() {
+        val tempDir = java.nio.file.Files.createTempDirectory("ecosync_and_ft_").toFile()
+        try {
+            val stale = java.io.File(tempDir, "ecosync_stale.part").apply { writeBytes(byteArrayOf(1, 2)) }
+            assertTrue(stale.exists())
+
+            val ftm = AndroidFileTransferManager(
+                tempDir = tempDir,
+                maxInFlightBytes = 100L,
+                freeSpaceProvider = { 100_000_000L },
+            )
+            assertFalse("Stale .part file must be removed on init", stale.exists())
+
+            // Out-of-bounds chunk -> rejected & temp deleted
+            val tx1 = java.util.UUID.randomUUID()
+            assertTrue(ftm.handleOffer(FileOfferPayload(tx1.toString(), "a.bin", 10L, "application/octet-stream", "0".repeat(64))).first)
+            val part1 = java.io.File(tempDir, "ecosync_${tx1}.part")
+            assertTrue(part1.exists())
+            assertFalse(ftm.handleBinaryChunk(BinaryChunkCodec.encode(tx1, 0L, ByteArray(11))))
+            assertFalse("Temp file must be deleted on invalid chunk", part1.exists())
+
+            // Overlapping chunk -> rejected & temp deleted
+            val tx2 = java.util.UUID.randomUUID()
+            assertTrue(ftm.handleOffer(FileOfferPayload(tx2.toString(), "b.bin", 10L, "application/octet-stream", "0".repeat(64))).first)
+            assertTrue(ftm.handleBinaryChunk(BinaryChunkCodec.encode(tx2, 0L, ByteArray(5))))
+            assertFalse(ftm.handleBinaryChunk(BinaryChunkCodec.encode(tx2, 2L, ByteArray(3))))
+            assertFalse(java.io.File(tempDir, "ecosync_${tx2}.part").exists())
+
+            // In-flight cap exceeded -> rejected with busy
+            val tx3 = java.util.UUID.randomUUID()
+            assertTrue(ftm.handleOffer(FileOfferPayload(tx3.toString(), "c.bin", 80L, "application/octet-stream", "0".repeat(64))).first)
+            val tx4 = java.util.UUID.randomUUID()
+            val capRes = ftm.handleOffer(FileOfferPayload(tx4.toString(), "d.bin", 30L, "application/octet-stream", "0".repeat(64)))
+            assertFalse(capRes.first)
+            assertEquals("busy", capRes.second)
+
+            // Cancel deletes temp file
+            ftm.cancelAll()
+            assertFalse(java.io.File(tempDir, "ecosync_${tx3}.part").exists())
+
+            // Free space check
+            val lowSpaceFtm = AndroidFileTransferManager(
+                tempDir = tempDir,
+                maxInFlightBytes = 1_000_000L,
+                freeSpaceProvider = { 10_000_000L },
+            )
+            val lowRes = lowSpaceFtm.handleOffer(FileOfferPayload(java.util.UUID.randomUUID().toString(), "e.bin", 100L, "application/octet-stream", "0".repeat(64)))
+            assertFalse(lowRes.first)
+            assertEquals("insufficient_space", lowRes.second)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     @Test

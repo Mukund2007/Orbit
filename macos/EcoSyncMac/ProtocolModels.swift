@@ -153,12 +153,30 @@ enum BinaryChunkCodec {
         return (uuid, offset, chunk)
     }
 
-    static func sanitizeFileName(_ raw: String) -> String {
+    static func sanitizeFileName(_ raw: String, maxLength: Int = 128) -> String {
         let base = URL(fileURLWithPath: raw).lastPathComponent
-        let cleaned = base.replacingOccurrences(of: "/", with: "_")
+        let noSeparators = base
+            .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "\\", with: "_")
-        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+        let noControlScalars = noSeparators.unicodeScalars.filter { scalar in
+            scalar.value >= 0x20 && scalar.value != 0x7F
+        }
+        var cleaned = String(String.UnicodeScalarView(noControlScalars))
+        while cleaned.hasPrefix(".") {
+            cleaned.removeFirst()
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty {
             return "ecosync_file_\(Int(Date().timeIntervalSince1970))"
+        }
+        if cleaned.count > maxLength {
+            let ext = (cleaned as NSString).pathExtension
+            if !ext.isEmpty && ext.count < maxLength - 2 {
+                let stemMax = maxLength - ext.count - 1
+                let stem = String((cleaned as NSString).deletingPathExtension.prefix(stemMax))
+                return "\(stem).\(ext)"
+            }
+            return String(cleaned.prefix(maxLength))
         }
         return cleaned
     }
