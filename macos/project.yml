@@ -48,3 +48,18 @@ targets:
         com.apple.security.app-sandbox: true
         com.apple.security.network.server: true
         com.apple.security.network.client: true
+
+  EcoSyncMacTests:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: EcoSyncMacTests
+    dependencies:
+      - target: EcoSyncMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ecosync.mac.tests
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES

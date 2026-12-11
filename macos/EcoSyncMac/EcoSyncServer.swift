@@ -1,0 +1,487 @@
+import Foundation
+import Network
+import Security
+import AppKit
+
+final class EcoSyncServer: @unchecked Sendable {
+    struct Configuration {
+        var preferredPort: UInt16 = EcoSyncProtocol.preferredPort
+        var idleTimeout: TimeInterval = EcoSyncProtocol.serverIdleTimeoutSeconds
+        var enableSystemMonitors: Bool = true
+        var enableBonjour: Bool = true
+        var logInboundDetails: Bool = false
+    }
+
+    private let identity: SecIdentity
+    let fingerprint: String
+    let pairingStore: PairingStore
+    private let config: Configuration
+
+    private let queue = DispatchQueue(label: "com.ecosync.mac.server")
+    private var listener: NWListener?
+    private var pathMonitor: NWPathMonitor?
+    private var hasSeenInitialPath = false
+    private var wakeObserver: NSObjectProtocol?
+    private var activeConnections: [ObjectIdentifier: ClientSession] = [:]
+
+    private(set) var boundPort: UInt16 = 0
+    private(set) var restartCount: Int = 0
+    var onConnectionStateChange: ((Bool, String?) -> Void)?
+
+    init(
+        identity: SecIdentity,
+        fingerprint: String,
+        pairingStore: PairingStore,
+        config: Configuration = Configuration()
+    ) {
+        self.identity = identity
+        self.fingerprint = fingerprint
+        self.pairingStore = pairingStore
+        self.config = config
+    }
+
+    deinit {
+        stop()
+    }
+
+    func start() throws {
+        try queue.sync {
+            try startListenerLocked(usePreferredPort: true)
+            if config.enableSystemMonitors {
+                startMonitorsLocked()
+            }
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            stopMonitorsLocked()
+            stopListenerLocked()
+        }
+    }
+
+    func restartListener() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.restartCount += 1
+            EcoSyncLogger.log("Server", "Restarting listener (count=\(self.restartCount))")
+            self.stopListenerLocked()
+            do {
+                try self.startListenerLocked(usePreferredPort: true)
+            } catch {
+                EcoSyncLogger.log("Server", "Listener restart failed: \(error)")
+            }
+        }
+    }
+
+    func simulatePathChangeForTesting() {
+        EcoSyncLogger.log("Server", "Simulated NWPathMonitor path change")
+        restartListener()
+    }
+
+    func unpairConnectedClient() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let sessions = Array(self.activeConnections.values)
+            self.pairingStore.unpair()
+            for session in sessions where session.isAuthenticated {
+                session.sendUnpairAndClose(reason: "user_requested")
+            }
+            self.onConnectionStateChange?(false, nil)
+        }
+    }
+
+    // MARK: - Listener Lifecycle
+
+    private func startListenerLocked(usePreferredPort: Bool) throws {
+        let tlsOptions = NWProtocolTLS.Options()
+        guard let secIdentity = sec_identity_create(identity) else {
+            throw CertManager.CertError.message("sec_identity_create returned nil")
+        }
+        sec_protocol_options_set_local_identity(tlsOptions.securityProtocolOptions, secIdentity)
+        sec_protocol_options_set_min_tls_protocol_version(tlsOptions.securityProtocolOptions, .TLSv13)
+
+        let wsOptions = NWProtocolWebSocket.Options()
+        wsOptions.autoReplyPing = true
+
+        let params = NWParameters(tls: tlsOptions)
+        params.allowLocalEndpointReuse = true
+        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+
+        let requestedPort: NWEndpoint.Port = usePreferredPort
+            ? (NWEndpoint.Port(rawValue: config.preferredPort) ?? .any)
+            : .any
+
+        let newListener = try NWListener(using: params, on: requestedPort)
+        if config.enableBonjour {
+            let txt = NWTXTRecord([
+                "deviceId": pairingStore.macDeviceId,
+                "v": "\(EcoSyncProtocol.version)",
+            ])
+            newListener.service = NWListener.Service(
+                name: pairingStore.macDeviceName,
+                type: EcoSyncProtocol.bonjourServiceType,
+                txtRecord: txt
+            )
+        }
+
+        let readySem = DispatchSemaphore(value: 0)
+        var startError: Error?
+        var signaled = false
+
+        newListener.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                let port = newListener.port?.rawValue ?? 0
+                self.boundPort = port
+                EcoSyncLogger.log("Server", "NWListener ready on *:\(port) (TLS 1.3 + WebSocket)")
+                if !signaled {
+                    signaled = true
+                    readySem.signal()
+                }
+            case .failed(let err):
+                EcoSyncLogger.log("Server", "NWListener failed: \(err)")
+                if !signaled {
+                    startError = err
+                    signaled = true
+                    readySem.signal()
+                }
+            case .cancelled:
+                EcoSyncLogger.log("Server", "NWListener cancelled")
+            default:
+                break
+            }
+        }
+
+        newListener.newConnectionHandler = { [weak self] conn in
+            self?.handleNewConnection(conn)
+        }
+
+        self.listener = newListener
+        newListener.start(queue: queue)
+        _ = readySem.wait(timeout: .now() + 5.0)
+
+        if let err = startError {
+            newListener.cancel()
+            self.listener = nil
+            if usePreferredPort {
+                EcoSyncLogger.log("Server", "Preferred port \(config.preferredPort) unavailable (\(err)); falling back to .any")
+                try startListenerLocked(usePreferredPort: false)
+                return
+            }
+            throw err
+        }
+
+        if boundPort == 0 {
+            newListener.cancel()
+            self.listener = nil
+            throw CertManager.CertError.message("NWListener did not bind a port in time")
+        }
+    }
+
+    private func stopListenerLocked() {
+        for session in activeConnections.values {
+            session.close()
+        }
+        activeConnections.removeAll()
+        listener?.cancel()
+        listener = nil
+        boundPort = 0
+    }
+
+    private func startMonitorsLocked() {
+        let monitor = NWPathMonitor()
+        hasSeenInitialPath = false
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard let self else { return }
+            if !self.hasSeenInitialPath {
+                self.hasSeenInitialPath = true
+                EcoSyncLogger.log("Monitor", "Initial network path status=\(path.status)")
+                return
+            }
+            EcoSyncLogger.log("Monitor", "Network path changed status=\(path.status); restarting listener")
+            self.restartListener()
+        }
+        monitor.start(queue: queue)
+        self.pathMonitor = monitor
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            EcoSyncLogger.log("Monitor", "Mac woke from sleep; restarting listener")
+            self?.restartListener()
+        }
+    }
+
+    private func stopMonitorsLocked() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+    }
+
+    // MARK: - Connections
+
+    private func handleNewConnection(_ conn: NWConnection) {
+        if config.logInboundDetails {
+            EcoSyncLogger.log("LAN", "Inbound connection from remote endpoint: \(conn.endpoint)")
+        } else {
+            EcoSyncLogger.log("Server", "Inbound connection from \(conn.endpoint)")
+        }
+
+        let session = ClientSession(
+            connection: conn,
+            queue: queue,
+            pairingStore: pairingStore,
+            idleTimeout: config.idleTimeout,
+            logInboundDetails: config.logInboundDetails,
+            onAuthenticated: { [weak self] deviceName in
+                self?.onConnectionStateChange?(true, deviceName)
+            },
+            onClosed: { [weak self] sessionId, wasAuth in
+                self?.activeConnections.removeValue(forKey: sessionId)
+                if wasAuth {
+                    self?.onConnectionStateChange?(false, nil)
+                }
+            }
+        )
+        activeConnections[session.identifier] = session
+        session.start()
+    }
+}
+
+// MARK: - ClientSession
+
+private final class ClientSession {
+    let connection: NWConnection
+    let identifier: ObjectIdentifier
+    private let queue: DispatchQueue
+    private let pairingStore: PairingStore
+    private let idleTimeout: TimeInterval
+    private let logInboundDetails: Bool
+    private let onAuthenticated: (String) -> Void
+    private let onClosed: (ObjectIdentifier, Bool) -> Void
+
+    private var idleTimer: DispatchSourceTimer?
+    private(set) var isAuthenticated = false
+    private var isClosed = false
+
+    init(
+        connection: NWConnection,
+        queue: DispatchQueue,
+        pairingStore: PairingStore,
+        idleTimeout: TimeInterval,
+        logInboundDetails: Bool,
+        onAuthenticated: @escaping (String) -> Void,
+        onClosed: @escaping (ObjectIdentifier, Bool) -> Void
+    ) {
+        self.connection = connection
+        self.identifier = ObjectIdentifier(connection)
+        self.queue = queue
+        self.pairingStore = pairingStore
+        self.idleTimeout = idleTimeout
+        self.logInboundDetails = logInboundDetails
+        self.onAuthenticated = onAuthenticated
+        self.onClosed = onClosed
+    }
+
+    func start() {
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            if self.logInboundDetails {
+                let tlsState: String
+                if let tlsMeta = self.connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata {
+                    let ver = sec_protocol_metadata_get_negotiated_tls_protocol_version(tlsMeta.securityProtocolMetadata)
+                    tlsState = "tlsVersion=\(ver.rawValue)"
+                } else {
+                    tlsState = "tls=pending/none"
+                }
+                EcoSyncLogger.log("LAN", "Connection \(self.connection.endpoint) state=\(state) (\(tlsState))")
+            }
+            switch state {
+            case .ready:
+                self.resetIdleTimer()
+                self.receiveLoop()
+            case .failed(let err):
+                EcoSyncLogger.log("Server", "Connection failed endpoint=\(self.connection.endpoint) error=\(err)")
+                self.close()
+            case .cancelled:
+                self.close()
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    func sendUnpairAndClose(reason: String) {
+        let env = Envelope(type: .unpair, payload: UnpairPayload(reason: reason))
+        sendEnvelope(env) { [weak self] in
+            self?.close()
+        }
+    }
+
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        idleTimer?.cancel()
+        idleTimer = nil
+        let wasAuth = isAuthenticated
+        isAuthenticated = false
+        connection.cancel()
+        onClosed(identifier, wasAuth)
+    }
+
+    private func resetIdleTimer() {
+        idleTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + idleTimeout)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.isClosed else { return }
+            EcoSyncLogger.log("Server", "Closing idle connection after \(self.idleTimeout)s endpoint=\(self.connection.endpoint)")
+            self.close()
+        }
+        timer.resume()
+        idleTimer = timer
+    }
+
+    private func receiveLoop() {
+        connection.receiveMessage { [weak self] data, _, _, error in
+            guard let self, !self.isClosed else { return }
+            if let error {
+                EcoSyncLogger.log("Server", "Receive error endpoint=\(self.connection.endpoint) error=\(error)")
+                self.close()
+                return
+            }
+            if let data, !data.isEmpty {
+                self.resetIdleTimer()
+                self.handleFrame(data)
+            }
+            if !self.isClosed {
+                self.receiveLoop()
+            }
+        }
+    }
+
+    private func handleFrame(_ data: Data) {
+        let decoder = JSONDecoder()
+        guard let header = try? decoder.decode(EnvelopeHeader.self, from: data) else {
+            EcoSyncLogger.log("Server", "Received malformed envelope")
+            sendError(code: "BAD_ENVELOPE", message: "Invalid JSON envelope", fatal: true)
+            return
+        }
+
+        EcoSyncLogger.log("Server", "Received type=\(header.type) id=\(header.id)")
+
+        guard header.v == EcoSyncProtocol.version else {
+            sendError(code: "UNSUPPORTED_VERSION", message: "Unsupported protocol version \(header.v)", fatal: true)
+            return
+        }
+
+        guard let msgType = MessageType(rawValue: header.type) else {
+            sendError(code: "BAD_ENVELOPE", message: "Unknown message type", fatal: true)
+            return
+        }
+
+        switch msgType {
+        case .hello:
+            guard let env = try? decoder.decode(Envelope<HelloPayload>.self, from: data) else {
+                sendError(code: "BAD_ENVELOPE", message: "Invalid hello payload", fatal: true)
+                return
+            }
+            handleHello(env.payload)
+
+        case .ping:
+            guard isAuthenticated else {
+                sendError(code: "UNAUTHORIZED", message: "Authenticate with hello first", fatal: true)
+                return
+            }
+            guard let env = try? decoder.decode(Envelope<PingPayload>.self, from: data) else {
+                sendError(code: "BAD_ENVELOPE", message: "Invalid ping payload", fatal: false)
+                return
+            }
+            let pong = Envelope(type: .pong, payload: PongPayload(seq: env.payload.seq))
+            sendEnvelope(pong)
+
+        case .unpair:
+            guard isAuthenticated else {
+                sendError(code: "UNAUTHORIZED", message: "Not authenticated", fatal: true)
+                return
+            }
+            EcoSyncLogger.log("Server", "Peer requested unpair")
+            pairingStore.unpair()
+            close()
+
+        case .pairOk, .pong, .error:
+            sendError(code: "BAD_ENVELOPE", message: "Unexpected message type \(header.type)", fatal: false)
+        }
+    }
+
+    private func handleHello(_ payload: HelloPayload) {
+        switch pairingStore.handleHello(payload) {
+        case .paired(let record, let issuedSecret):
+            isAuthenticated = true
+            let ok = Envelope(
+                type: .pairOk,
+                payload: PairOkPayload(
+                    deviceId: pairingStore.macDeviceId,
+                    deviceName: pairingStore.macDeviceName,
+                    sessionId: UUID().uuidString.lowercased(),
+                    heartbeatIntervalMs: EcoSyncProtocol.heartbeatIntervalMs,
+                    deviceSecret: issuedSecret
+                )
+            )
+            sendEnvelope(ok)
+            onAuthenticated(record.deviceName)
+
+        case .reconnected(let record):
+            isAuthenticated = true
+            let ok = Envelope(
+                type: .pairOk,
+                payload: PairOkPayload(
+                    deviceId: pairingStore.macDeviceId,
+                    deviceName: pairingStore.macDeviceName,
+                    sessionId: UUID().uuidString.lowercased(),
+                    heartbeatIntervalMs: EcoSyncProtocol.heartbeatIntervalMs,
+                    deviceSecret: nil
+                )
+            )
+            sendEnvelope(ok)
+            onAuthenticated(record.deviceName)
+
+        case .rejected(let code, let message):
+            sendError(code: code, message: message, fatal: true)
+        }
+    }
+
+    private func sendError(code: String, message: String, fatal: Bool) {
+        let env = Envelope(type: .error, payload: ErrorPayload(code: code, message: message, fatal: fatal))
+        sendEnvelope(env) { [weak self] in
+            if fatal {
+                self?.close()
+            }
+        }
+    }
+
+    private func sendEnvelope<P: Codable>(_ envelope: Envelope<P>, completion: (() -> Void)? = nil) {
+        guard let data = try? JSONEncoder().encode(envelope) else {
+            completion?()
+            return
+        }
+        EcoSyncLogger.log("Server", "Sending type=\(envelope.type.rawValue) id=\(envelope.id)")
+        let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
+        let ctx = NWConnection.ContentContext(identifier: "ws-text", metadata: [metadata])
+        connection.send(content: data, contentContext: ctx, isComplete: true, completion: .contentProcessed { [weak self] err in
+            if let err {
+                EcoSyncLogger.log("Server", "Send error: \(err)")
+                self?.close()
+            }
+            completion?()
+        })
+    }
+}
