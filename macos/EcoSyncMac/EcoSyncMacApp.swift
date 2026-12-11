@@ -3,7 +3,11 @@ import SwiftUI
 @main
 struct EcoSyncMacApp: App {
     init() {
-        if CommandLine.arguments.contains("--tls-spike") {
+        if CommandLine.arguments.contains("--lan-test") {
+            Task {
+                await TLSSpike.runLanTest()
+            }
+        } else if CommandLine.arguments.contains("--tls-spike") {
             Task {
                 await TLSSpike.run()
             }

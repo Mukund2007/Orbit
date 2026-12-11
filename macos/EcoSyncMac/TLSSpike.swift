@@ -71,6 +71,73 @@ enum TLSSpike {
         }
     }
 
+    static func runLanTest() async {
+        print("=== EcoSync macOS LAN Reachability Test (--lan-test) ===")
+        do {
+            let reset = CommandLine.arguments.contains("--reset")
+            let (identity, fingerprint, loadedExisting) = try loadOrCreateIdentity(reset: reset)
+            print("[LAN] Identity: \(loadedExisting ? "LOADED_EXISTING" : "CREATED_NEW")")
+            #if DEBUG
+            print("[LAN] SHA-256 fingerprint: \(fingerprint)")
+            #else
+            print("[LAN] SHA-256 fingerprint prefix: \(fingerprint.prefix(11))...")
+            #endif
+
+            let (listener, port) = try startListener(identity: identity, logInboundDetails: true)
+            let wifiInterfaces = activeIPv4Interfaces()
+            print("[LAN] NWListener bound to: all interfaces (NWEndpoint.Port .any -> 0.0.0.0:\(port) / :::\(port))")
+            print("[LAN] Bonjour service: _ecosync._tcp (name: EcoSyncMac-Spike)")
+            if wifiInterfaces.isEmpty {
+                print("[LAN] No active non-loopback IPv4 interface found; port=\(port)")
+            } else {
+                for iface in wifiInterfaces {
+                    print("[LAN] Interface \(iface.name) IPv4: \(iface.ip)  Port: \(port)  URL: https://\(iface.ip):\(port)")
+                }
+            }
+            print("[LAN] Waiting for inbound connections (Ctrl+C to stop)...")
+
+            // Keep alive indefinitely for manual Samsung browser test
+            _ = listener
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+            }
+        } catch {
+            print("=== LAN TEST FAILED: \(error) ===")
+            exit(1)
+        }
+    }
+
+    private struct InterfaceIP {
+        let name: String
+        let ip: String
+    }
+
+    private static func activeIPv4Interfaces() -> [InterfaceIP] {
+        var result: [InterfaceIP] = []
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return result }
+        defer { freeifaddrs(ifaddr) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = ptr {
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & IFF_UP) != 0
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            if isUp && !isLoopback,
+               let addr = current.pointee.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_INET) {
+                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
+                    let name = String(cString: current.pointee.ifa_name)
+                    let ip = String(cString: hostname)
+                    result.append(InterfaceIP(name: name, ip: ip))
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return result.sorted { $0.name < $1.name }
+    }
+
     // MARK: - Login Keychain & Non-Extractable Key + Self-Signed Certificate
 
     private static func loadOrCreateIdentity(reset: Bool = false) throws -> (SecIdentity, String, Bool) {
@@ -184,7 +251,7 @@ enum TLSSpike {
 
     // MARK: - NWListener (TLS 1.3 + WebSocket + Bonjour _ecosync._tcp)
 
-    private static func startListener(identity: SecIdentity) throws -> (NWListener, UInt16) {
+    private static func startListener(identity: SecIdentity, logInboundDetails: Bool = false) throws -> (NWListener, UInt16) {
         let tlsOptions = NWProtocolTLS.Options()
         guard let secIdentity = sec_identity_create(identity) else {
             throw SpikeError.message("sec_identity_create returned nil")
@@ -219,8 +286,23 @@ enum TLSSpike {
         }
 
         listener.newConnectionHandler = { conn in
+            if logInboundDetails {
+                print("[LAN] Inbound connection from remote endpoint: \(conn.endpoint)")
+            }
             conn.stateUpdateHandler = { state in
-                print("[Server] Connection state: \(state)")
+                if logInboundDetails {
+                    let tlsState: String
+                    if let tlsMeta = conn.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata {
+                        let secMeta = tlsMeta.securityProtocolMetadata
+                        let ver = sec_protocol_metadata_get_negotiated_tls_protocol_version(secMeta)
+                        tlsState = "tlsVersion=\(ver.rawValue)"
+                    } else {
+                        tlsState = "tls=pending/none"
+                    }
+                    print("[LAN] Connection \(conn.endpoint) state=\(state) (\(tlsState))")
+                } else {
+                    print("[Server] Connection state: \(state)")
+                }
             }
             conn.start(queue: .global())
             receiveHelloAndReply(conn: conn)
