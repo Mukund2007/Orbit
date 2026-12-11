@@ -45,11 +45,54 @@ final class EcoSyncServer: @unchecked Sendable {
     }
 
     func start() throws {
+        let readySem = DispatchSemaphore(value: 0)
+        var startError: Error?
+        var signaled = false
+
         try queue.sync {
-            try startListenerLocked(usePreferredPort: true)
+            try startListenerLocked(usePreferredPort: true, readySem: readySem, onResult: { err in
+                if !signaled {
+                    startError = err
+                    signaled = true
+                    readySem.signal()
+                }
+            })
             if config.enableSystemMonitors {
                 startMonitorsLocked()
             }
+        }
+
+        _ = readySem.wait(timeout: .now() + 5.0)
+
+        if let err = startError {
+            queue.sync { stopListenerLocked() }
+            if config.preferredPort != 0 {
+                EcoSyncLogger.log("Server", "Preferred port \(config.preferredPort) unavailable (\(err)); falling back to .any")
+                let fallbackSem = DispatchSemaphore(value: 0)
+                var fallbackErr: Error?
+                var fallbackSignaled = false
+                try queue.sync {
+                    try startListenerLocked(usePreferredPort: false, readySem: fallbackSem, onResult: { fErr in
+                        if !fallbackSignaled {
+                            fallbackErr = fErr
+                            fallbackSignaled = true
+                            fallbackSem.signal()
+                        }
+                    })
+                }
+                _ = fallbackSem.wait(timeout: .now() + 5.0)
+                if let fallbackErr {
+                    queue.sync { stopListenerLocked() }
+                    throw fallbackErr
+                }
+            } else {
+                throw err
+            }
+        }
+
+        if boundPort == 0 {
+            queue.sync { stopListenerLocked() }
+            throw CertManager.CertError.message("NWListener did not bind a port in time")
         }
     }
 
@@ -67,7 +110,7 @@ final class EcoSyncServer: @unchecked Sendable {
             EcoSyncLogger.log("Server", "Restarting listener (count=\(self.restartCount))")
             self.stopListenerLocked()
             do {
-                try self.startListenerLocked(usePreferredPort: true)
+                try self.startListenerLocked(usePreferredPort: true, readySem: nil, onResult: nil)
             } catch {
                 EcoSyncLogger.log("Server", "Listener restart failed: \(error)")
             }
@@ -93,7 +136,11 @@ final class EcoSyncServer: @unchecked Sendable {
 
     // MARK: - Listener Lifecycle
 
-    private func startListenerLocked(usePreferredPort: Bool) throws {
+    private func startListenerLocked(
+        usePreferredPort: Bool,
+        readySem: DispatchSemaphore?,
+        onResult: ((Error?) -> Void)?
+    ) throws {
         let tlsOptions = NWProtocolTLS.Options()
         guard let secIdentity = sec_identity_create(identity) else {
             throw CertManager.CertError.message("sec_identity_create returned nil")
@@ -125,10 +172,6 @@ final class EcoSyncServer: @unchecked Sendable {
             )
         }
 
-        let readySem = DispatchSemaphore(value: 0)
-        var startError: Error?
-        var signaled = false
-
         newListener.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
@@ -136,17 +179,10 @@ final class EcoSyncServer: @unchecked Sendable {
                 let port = newListener.port?.rawValue ?? 0
                 self.boundPort = port
                 EcoSyncLogger.log("Server", "NWListener ready on *:\(port) (TLS 1.3 + WebSocket)")
-                if !signaled {
-                    signaled = true
-                    readySem.signal()
-                }
+                onResult?(nil)
             case .failed(let err):
                 EcoSyncLogger.log("Server", "NWListener failed: \(err)")
-                if !signaled {
-                    startError = err
-                    signaled = true
-                    readySem.signal()
-                }
+                onResult?(err)
             case .cancelled:
                 EcoSyncLogger.log("Server", "NWListener cancelled")
             default:
@@ -160,24 +196,6 @@ final class EcoSyncServer: @unchecked Sendable {
 
         self.listener = newListener
         newListener.start(queue: queue)
-        _ = readySem.wait(timeout: .now() + 5.0)
-
-        if let err = startError {
-            newListener.cancel()
-            self.listener = nil
-            if usePreferredPort {
-                EcoSyncLogger.log("Server", "Preferred port \(config.preferredPort) unavailable (\(err)); falling back to .any")
-                try startListenerLocked(usePreferredPort: false)
-                return
-            }
-            throw err
-        }
-
-        if boundPort == 0 {
-            newListener.cancel()
-            self.listener = nil
-            throw CertManager.CertError.message("NWListener did not bind a port in time")
-        }
     }
 
     private func stopListenerLocked() {
