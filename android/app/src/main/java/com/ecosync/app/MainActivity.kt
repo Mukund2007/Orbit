@@ -15,29 +15,56 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,7 +78,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -66,6 +97,8 @@ import com.ecosync.app.service.ClipboardTileService
 import com.ecosync.app.service.ConnectionPhase
 import com.ecosync.app.service.EcoSyncService
 import com.ecosync.app.service.ServiceStatusSnapshot
+import com.ecosync.app.ui.theme.EcoSyncColors
+import com.ecosync.app.ui.theme.EcoSyncTheme
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
@@ -107,8 +140,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
-            MaterialTheme {
+            EcoSyncTheme {
                 EcoSyncAppScreen(
                     activity = this,
                     service = serviceState,
@@ -118,6 +152,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EcoSyncAppScreen(
     activity: ComponentActivity,
@@ -195,11 +230,11 @@ private fun EcoSyncAppScreen(
     if (showLocalNetRationale) {
         AlertDialog(
             onDismissRequest = { showLocalNetRationale = false },
-            title = { Text("Local Network Access Required") },
+            title = { Text("Local Network Access") },
             text = {
                 Text(
-                    "EcoSync connects directly to your Mac over your home Wi-Fi or phone hotspot. " +
-                        "Android 17 requires Local Network permission so EcoSync can discover and reach your Mac."
+                    "EcoSync connects directly to your Mac over Wi-Fi without cloud servers. " +
+                        "Android 17 requires Local Network permission so your phone can discover and reach your Mac."
                 )
             },
             confirmButton = {
@@ -223,28 +258,38 @@ private fun EcoSyncAppScreen(
     val isPaired = snapshot.pairedMacName != null || snapshot.phase == ConnectionPhase.CONNECTED
 
     Scaffold(
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = {
+                    Text(
+                        text = if (selectedTab == 1) "Diagnostics" else "EcoSync",
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                },
+            )
+        },
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    icon = {},
-                    label = { Text(if (isPaired) "Status" else "Onboarding") },
+                    icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                    label = { Text(if (isPaired) "Home" else "Setup") },
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = {},
+                    icon = { Icon(Icons.Rounded.Info, contentDescription = null) },
                     label = { Text("Diagnostics") },
                 )
             }
         },
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp),
+                .padding(horizontal = 20.dp),
         ) {
             if (selectedTab == 0) {
                 if (!isPaired) {
@@ -335,67 +380,144 @@ private fun OnboardingScreen(
     onRequestBatteryExemption: () -> Unit,
     onScanQr: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("EcoSync Setup", style = MaterialTheme.typography.headlineSmall)
+    val scrollState = rememberScrollState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Connect to your Mac", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(
+                "Private, encrypted Wi-Fi link for clipboard, files, notifications, and calls.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
         if (snapshot.phase != ConnectionPhase.IDLE) {
-            PhaseCard(snapshot)
-        }
-        if (qrError != null) {
-            Text(qrError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            StatusHeroCard(snapshot = snapshot)
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("1. Local Network Access", style = MaterialTheme.typography.titleMedium)
+        if (qrError != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(
-                    if (hasLocalNetPerm) "Granted — EcoSync can reach your Mac over Wi-Fi."
-                    else "PERMISSION_MISSING — Required on Android 17 to connect to your Mac over Wi-Fi.",
+                    text = qrError,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
                     style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(12.dp),
                 )
-                if (!hasLocalNetPerm) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onRequestLocalNet) { Text("Allow") }
-                        OutlinedButton(onClick = onOpenAppSettings) { Text("App Settings") }
+            }
+        }
+
+        OutlinedCard(
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                ChecklistRow(
+                    title = "Local Network Access",
+                    subtitle = if (hasLocalNetPerm) "Allowed on Wi-Fi" else "Required on Android 17 to reach Mac",
+                    done = hasLocalNetPerm,
+                    actionLabel = "Allow",
+                    onAction = onRequestLocalNet,
+                    secondaryLabel = if (!hasLocalNetPerm) "Settings" else null,
+                    onSecondary = onOpenAppSettings,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ChecklistRow(
+                    title = "Background Service",
+                    subtitle = if (hasNotifPerm) "Notification enabled" else "Keeps link alive in background",
+                    done = hasNotifPerm,
+                    actionLabel = "Enable",
+                    onAction = onRequestNotif,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ChecklistRow(
+                    title = "Unrestricted Battery",
+                    subtitle = if (isBatteryExempt) "Protected from Samsung sleep" else "Prevents sleep when screen is locked",
+                    done = isBatteryExempt,
+                    actionLabel = "Allow",
+                    onAction = onRequestBatteryExemption,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(1f, fill = false))
+
+        Button(
+            onClick = onScanQr,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+        ) {
+            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Scan Mac Pairing QR", style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+private fun ChecklistRow(
+    title: String,
+    subtitle: String,
+    done: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondary: (() -> Unit)? = null,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .background(
+                    if (done) EcoSyncColors.ConnectedGreen.copy(alpha = 0.16f)
+                    else MaterialTheme.colorScheme.surfaceVariant,
+                ),
+        ) {
+            Icon(
+                imageVector = if (done) Icons.Rounded.Check else Icons.Rounded.Warning,
+                contentDescription = null,
+                tint = if (done) EcoSyncColors.ConnectedGreen else EcoSyncColors.WarningAmber,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+
+        if (!done) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (secondaryLabel != null && onSecondary != null) {
+                    TextButton(onClick = onSecondary, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text(secondaryLabel)
                     }
                 }
-            }
-        }
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("2. Background Service Notification", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (hasNotifPerm) "Granted — Keeps the connection status visible."
-                    else "Needed so Android allows EcoSync to hold your Mac connection in the background.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (!hasNotifPerm) {
-                    Button(onClick = onRequestNotif) { Text("Enable Notification") }
+                FilledTonalButton(
+                    onClick = onAction,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text(actionLabel)
                 }
             }
-        }
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("3. Battery Optimization Exemption", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    if (isBatteryExempt) "Exempted (Unrestricted) — Connection stays alive when locked."
-                    else "Prevents Android and Samsung One UI from killing the Wi-Fi connection when your phone screen is locked.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                if (!isBatteryExempt) {
-                    Button(onClick = onRequestBatteryExemption) { Text("Disable Battery Optimization") }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(4.dp))
-        Button(
-            modifier = Modifier.fillMaxWidth(),
-            onClick = onScanQr,
-        ) {
-            Text("Scan Mac Pairing QR")
         }
     }
 }
@@ -420,130 +542,335 @@ private fun StatusScreen(
     onReconnect: () -> Unit,
     onUnpair: () -> Unit,
 ) {
-    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
     val isConnected = snapshot.phase == ConnectionPhase.CONNECTED
     val scrollState = rememberScrollState()
 
     Column(
-        modifier = Modifier.verticalScroll(scrollState),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("EcoSync Status", style = MaterialTheme.typography.headlineSmall)
+        StatusHeroCard(snapshot = snapshot)
 
-        PhaseCard(snapshot)
+        // Quick Actions
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FilledTonalButton(
+                enabled = isConnected,
+                onClick = onSendClipboard,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Send Clipboard", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Paired Mac: ${snapshot.pairedMacName ?: "None"}", style = MaterialTheme.typography.titleMedium)
-                val hbText = snapshot.lastHeartbeatMs?.let { ts ->
-                    val lat = snapshot.lastLatencyMs?.let { " (${it}ms)" } ?: ""
-                    "${timeFormatter.format(Date(ts))}$lat"
-                } ?: "Waiting for first pong…"
-                Text("Last Heartbeat: $hbText", style = MaterialTheme.typography.bodyMedium)
-                Text(
-                    "Battery Optimization: ${if (isBatteryExempt) "Unrestricted" else "Optimized (may sleep)"}",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                snapshot.lastReceivedFileName?.let { fileName ->
-                    Text("Last Received File: $fileName (Downloads/EcoSync)", style = MaterialTheme.typography.bodySmall)
-                }
+            Button(
+                enabled = isConnected,
+                onClick = onSendFile,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp),
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Send File", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
+        // Active File Transfer Progress
         snapshot.transferProgress?.let { tx ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedCard(
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     val pct = if (tx.totalBytes > 0) (tx.bytesTransferred.toFloat() / tx.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
-                    Text("${if (tx.isOutbound) "Sending" else "Receiving"} ${tx.fileName} (${(pct * 100).toInt()}%)")
-                    LinearProgressIndicator(progress = { pct }, modifier = Modifier.fillMaxWidth())
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "${if (tx.isOutbound) "Sending" else "Receiving"} ${tx.fileName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text("${(pct * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+                    }
+                    LinearProgressIndicator(
+                        progress = { pct },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape),
+                    )
                 }
+            }
+        } ?: snapshot.lastReceivedFileName?.let { fileName ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    "Saved $fileName to Downloads/EcoSync",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                )
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = isConnected, onClick = onSendClipboard) { Text("Send Clipboard") }
-            Button(enabled = isConnected, onClick = onSendFile) { Text("Send File") }
-        }
-
-        Row(
+        // Sync Settings Card
+        OutlinedCard(
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Auto-Sync Mac Clipboard", style = MaterialTheme.typography.bodyMedium)
-            Switch(checked = snapshot.autoSyncClipboard, onCheckedChange = onToggleAutoSyncClipboard)
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                ToggleRow(
+                    title = "Auto-Sync Mac Clipboard",
+                    subtitle = "Paste text copied on your Mac",
+                    checked = snapshot.autoSyncClipboard,
+                    onCheckedChange = onToggleAutoSyncClipboard,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ToggleRow(
+                    title = "Mirror Notifications & Calls",
+                    subtitle = if (hasNotifAccess) "Popups, quick replies & calls on Mac" else "Notification Access needed",
+                    checked = snapshot.mirrorNotifications && hasNotifAccess,
+                    onCheckedChange = onToggleMirrorNotifications,
+                )
+            }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Mirror Notifications & Calls", style = MaterialTheme.typography.bodyMedium)
-            Switch(checked = snapshot.mirrorNotifications && hasNotifAccess, onCheckedChange = onToggleMirrorNotifications)
-        }
+        // Attention / Permissions Card (only visible if something needs action)
+        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || !hasNotifAccess || !isBatteryExempt || !hasAnswerCallPerm || !hasContactsPerm) {
+            OutlinedCard(
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            Icons.Rounded.Notifications,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text("Optional & Required Permissions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    }
 
-        if (!hasNotifAccess) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Notification Access Needed", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "For sideloaded APKs on Android 13+: tap Enable below; if Android shows \"Restricted setting\", " +
-                            "open App Settings → ⋮ (top-right) → Allow restricted settings, then return and enable EcoSync. " +
-                            "Note: Android 15+ redacts OTP notifications automatically.",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onOpenNotifListenerSettings) { Text("Enable Notification Access") }
-                        OutlinedButton(onClick = onOpenAppSettings) { Text("App Settings") }
+                    if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
+                        Text("Local Network permission is missing.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = onGrantPermission) { Text("Grant Local Network") }
+                            OutlinedButton(onClick = onOpenAppSettings) { Text("App Settings") }
+                        }
+                    }
+
+                    if (!hasNotifAccess) {
+                        Text(
+                            "Enable Notification Access for popups. For sideloaded APKs, if \"Restricted setting\" appears: App Settings → ⋮ → Allow restricted settings.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(onClick = onOpenNotifListenerSettings) { Text("Notification Access") }
+                            OutlinedButton(onClick = onOpenAppSettings) { Text("App Settings") }
+                        }
+                    }
+
+                    if (!hasAnswerCallPerm || !hasContactsPerm) {
+                        OutlinedButton(
+                            onClick = onRequestAnswerCallPerm,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Allow Call Answer & Contact Names")
+                        }
+                    }
+
+                    if (!isBatteryExempt) {
+                        OutlinedButton(
+                            onClick = onRequestBatteryExemption,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Allow Unrestricted Battery")
+                        }
                     }
                 }
             }
         }
 
-        if (!hasAnswerCallPerm || !hasContactsPerm) {
-            OutlinedButton(onClick = onRequestAnswerCallPerm) {
-                Text("Allow Call Answer & Contact Names")
+        // Bottom Device Actions
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            FilledTonalButton(
+                onClick = onReconnect,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Reconnect")
             }
-        }
 
-        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onGrantPermission) { Text("Grant Local Network") }
-                OutlinedButton(onClick = onOpenAppSettings) { Text("App Settings") }
+            TextButton(
+                onClick = onUnpair,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Unpair")
             }
-        }
-
-        if (!isBatteryExempt) {
-            OutlinedButton(onClick = onRequestBatteryExemption) {
-                Text("Allow Unrestricted Battery")
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onReconnect) { Text("Reconnect") }
-            OutlinedButton(onClick = onUnpair) { Text("Unpair") }
         }
     }
 }
 
 @Composable
-private fun PhaseCard(snapshot: ServiceStatusSnapshot) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = when (snapshot.phase) {
-                ConnectionPhase.CONNECTED -> MaterialTheme.colorScheme.primaryContainer
-                ConnectionPhase.PERMISSION_MISSING,
-                ConnectionPhase.ERROR -> MaterialTheme.colorScheme.errorContainer
-                else -> MaterialTheme.colorScheme.surfaceVariant
-            },
-        ),
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(snapshot.phase.name, style = MaterialTheme.typography.titleMedium)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(snapshot.detail, style = MaterialTheme.typography.bodyMedium)
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun StatusHeroCard(snapshot: ServiceStatusSnapshot) {
+    val isDark = isSystemInDarkTheme()
+    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+
+    val (statusLabel, dotColor, pillBg) = when (snapshot.phase) {
+        ConnectionPhase.CONNECTED -> Triple(
+            "Connected",
+            EcoSyncColors.ConnectedGreen,
+            if (isDark) EcoSyncColors.ConnectedContainerDark else EcoSyncColors.ConnectedContainerLight,
+        )
+        ConnectionPhase.DISCOVERING, ConnectionPhase.CONNECTING, ConnectionPhase.PINNED_TLS_OK -> Triple(
+            "Connecting…",
+            EcoSyncColors.WarningAmber,
+            if (isDark) EcoSyncColors.WarningContainerDark else EcoSyncColors.WarningContainerLight,
+        )
+        ConnectionPhase.PERMISSION_MISSING -> Triple(
+            "Permission Missing",
+            EcoSyncColors.ErrorRed,
+            MaterialTheme.colorScheme.errorContainer,
+        )
+        ConnectionPhase.ERROR -> Triple(
+            "Error",
+            EcoSyncColors.ErrorRed,
+            MaterialTheme.colorScheme.errorContainer,
+        )
+        ConnectionPhase.DISCONNECTED -> Triple(
+            "Reconnecting",
+            EcoSyncColors.WarningAmber,
+            MaterialTheme.colorScheme.surfaceVariant,
+        )
+        ConnectionPhase.IDLE -> Triple(
+            "Not Paired",
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            MaterialTheme.colorScheme.surfaceVariant,
+        )
+    }
+
+    OutlinedCard(
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    color = pillBg,
+                    shape = CircleShape,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                        Text(
+                            statusLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+
+                snapshot.lastLatencyMs?.let { ms ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = CircleShape,
+                    ) {
+                        Text(
+                            "${ms} ms",
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            Text(
+                snapshot.pairedMacName ?: "Ready to Pair",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+
+            Text(
+                snapshot.detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            snapshot.lastHeartbeatMs?.let { ts ->
+                Text(
+                    "Last heartbeat · ${timeFormatter.format(Date(ts))}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
@@ -560,30 +887,90 @@ private fun DiagnosticsScreen() {
         onDispose { DiagnosticsLog.buffer.removeListener(listener) }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Diagnostics (${events.size}/200)", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "${events.size} of 200 events",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             TextButton(onClick = { DiagnosticsLog.buffer.clear() }) {
                 Text("Clear")
             }
         }
 
-        LazyColumn(
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+            shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            items(events.asReversed()) { ev: DiagnosticEvent ->
-                Text(
-                    text = ev.formatLine(),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                )
+            if (events.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        "No diagnostic events yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(events.asReversed()) { ev: DiagnosticEvent ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            Text(
+                                text = ev.formattedTime,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Surface(
+                                color = categoryTint(ev.category).copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = ev.category,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = categoryTint(ev.category),
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            Text(
+                                text = ev.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+@Composable
+private fun categoryTint(category: String): Color = when (category) {
+    "Ping", "TLS", "Pair" -> EcoSyncColors.ConnectedGreen
+    "Backoff", "Perm" -> EcoSyncColors.WarningAmber
+    "Call", "Notif" -> MaterialTheme.colorScheme.primary
+    else -> MaterialTheme.colorScheme.secondary
 }
 
 private fun launchQrScanner(
