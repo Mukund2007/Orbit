@@ -4,16 +4,29 @@ This document captures Android platform requirements for EcoSync based on Androi
 
 ---
 
-## 1. Newest Stable `targetSdk`
+## 1. Newest Stable `targetSdk` & SDK 37 Availability
 
-- **Newest stable release:** **Android 16 (API level 36)** (`targetSdk = 36`, `compileSdk = 36`).
-- Google Play requires new apps and app updates to target **Android 16 (API 36)** or higher (with **Android 15 / API 35** as the baseline for existing apps).
-- **EcoSync Choice:** `minSdk = 26` (Android 8.0) and `targetSdk = 36` (Android 16).
-- *Source:* Android Developer docs — *Target API level requirements for Google Play apps* (`developer.android.com`).
+- **Newest stable Android release:** **Android 17 (API level 37)** (stable release June 16, 2026; SDK platform `android-37` is released and installable via Android SDK Manager / `sdkmanager`).
+- **EcoSync Plan:** `compileSdk = 37`, `targetSdk = 37` (Android 17), `minSdk = 26` (Android 8.0 Oreo).
+- *Unconfirmed locally:* On this build machine, `~/Library/Android/sdk/platforms/` currently contains only `android-36` and `cmdline-tools`/`sdkmanager` is not installed, so `android-37` installability on this specific machine is pending SDK Manager / `cmdline-tools` installation.
+- *Source:* Android Developer docs — *Android 17 / API level 37 release & behavior changes* (`developer.android.com`).
 
 ---
 
-## 2. Foreground Service Type Prerequisites (Android 14+ / API 34+)
+## 2. Local Network Permission (`ACCESS_LOCAL_NETWORK`) — Enforced at `targetSdk 37`
+
+- **Permission name:** `android.permission.ACCESS_LOCAL_NETWORK` (Nearby Devices permission group).
+- **Enforcement:** Starting with **Android 17 (API level 37)**, local network access (raw LAN sockets, mDNS, SSDP, `NsdManager`) is **blocked by default** for apps targeting API 37+. Apps targeting API 36 or lower still receive transitional implicit access via `INTERNET`.
+- **EcoSync Plan (API 37):**
+  1. Declare `<uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />` in `AndroidManifest.xml`.
+  2. Request `ACCESS_LOCAL_NETWORK` at runtime (on API 37+ / `Build.VERSION_CODES` for Android 17) with a plain-language rationale explaining why EcoSync needs local Wi-Fi access to connect directly to the user's paired Mac.
+  3. Handle denial and **later revocation** gracefully: expose a distinct **`PERMISSION_MISSING`** connection state in the UI with a direct action to grant/open App Settings.
+  4. **Timeout disambiguation:** Because a missing `ACCESS_LOCAL_NETWORK` permission on Android 17 causes local IP socket connections to time out or fail with `EPERM`, always check `ContextCompat.checkSelfPermission(..., ACCESS_LOCAL_NETWORK)` **before** treating a TCP/WebSocket timeout as a network failure; if missing, transition to `PERMISSION_MISSING` instead of retrying with backoff.
+- *Source:* Android Developer docs — *Local network protections / `ACCESS_LOCAL_NETWORK` in Android 17* (`developer.android.com`).
+
+---
+
+## 3. Foreground Service Type Prerequisites (Android 14+ / API 34+)
 
 Apps targeting API 34+ must declare `android:foregroundServiceType` on `<service>`, declare the matching `FOREGROUND_SERVICE_*` permission, and satisfy runtime prerequisites before calling `startForeground()`.
 
@@ -26,27 +39,18 @@ Apps targeting API 34+ must declare `android:foregroundServiceType` on `<service
 - EcoSync declares `CHANGE_NETWORK_STATE` and `CHANGE_WIFI_MULTICAST_STATE`, satisfying the `connectedDevice` prerequisite without needing Bluetooth or Location permissions.
 
 ### Why NOT `dataSync`
-- `FOREGROUND_SERVICE_DATA_SYNC` has no runtime permission prerequisite, **but** starting in **Android 15 (API 35)**, `dataSync` services are capped at **6 hours per 24-hour period** (`Service.onTimeout(int, int)` triggers a fatal `RemoteServiceException` if `stopSelf()` is not called) and cannot be launched from `BOOT_COMPLETED`.
+- Starting in **Android 15 (API 35)**, `dataSync` services are capped at **6 hours per 24-hour period** (`Service.onTimeout(int, int)` triggers a fatal `RemoteServiceException` if `stopSelf()` is not called) and cannot be launched from `BOOT_COMPLETED`.
 - *Sources:* Android Developer docs — *Foreground service types* & *Behavior changes: Apps targeting Android 15 or higher* (`developer.android.com`).
 
 ---
 
-## 3. `NotificationListenerService` Changes (Android 15+ / API 35+)
+## 4. `NotificationListenerService` Changes (Android 15+ — Applies to `targetSdk 37`)
 
 *(For future Phase 3 — not implemented in Phase 1.)*
-- **Sensitive Content / OTP Redaction:** On Android 15+, untrusted `NotificationListenerService` implementations receive `"Sensitive notification content hidden"` instead of OTPs or sensitive notification text unless the app holds `android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS`.
-- **`RECEIVE_SENSITIVE_NOTIFICATIONS`:** Has `signature|role` protection level (restricted to system roles / qualified `COMPANION_DEVICE_WATCH` profiles, not available to general third-party apps).
-- **Screenshare Protection:** Sensitive notification content is automatically hidden during active screen-sharing sessions.
-- *Source:* Android Developer docs — *Behavior changes: Apps targeting Android 15 or higher (Notification / Sensitive content)* (`developer.android.com`).
-
----
-
-## 4. Local Network Permission (`ACCESS_LOCAL_NETWORK`)
-
-- **Permission name:** `android.permission.ACCESS_LOCAL_NETWORK` (Nearby Devices permission group).
-- **Enforcement:** Enforced starting in **Android 17 (API level 37)** for apps targeting SDK 37+ when communicating with local IP addresses (raw sockets, mDNS, SSDP, `NsdManager`). Earlier opt-in `RESTRICT_LOCAL_NETWORK` behavior in Android 16 is deprecated in favor of API 37 enforcement.
-- **At our chosen `targetSdk = 36` (Android 16):** `ACCESS_LOCAL_NETWORK` is **not enforced**; standard `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, and `CHANGE_WIFI_MULTICAST_STATE` suffice. (`NEARBY_WIFI_DEVICES` is only needed if using Wi-Fi scanning, Wi-Fi P2P, or `LocalOnlyHotspot`.)
-- *Source:* Android Developer docs — *Local network access / Privacy changes in Android 17* & *Wi-Fi permissions* (`developer.android.com`).
+- **Applies to `targetSdk 37`:** Yes — Android 15 (API 35) behavior changes are cumulative and continue to apply to apps targeting Android 16 (API 36) and Android 17 (API 37).
+- **Sensitive Content / OTP Redaction:** Untrusted `NotificationListenerService` implementations receive `"Sensitive notification content hidden"` instead of OTPs or sensitive notification text unless holding `android.permission.RECEIVE_SENSITIVE_NOTIFICATIONS` (`signature|role` protection level, restricted to system roles / qualified `COMPANION_DEVICE_WATCH` profiles, not available to general third-party apps).
+- **Screenshare Protection:** Sensitive notification content is hidden during active screen-sharing sessions.
+- *Source:* Android Developer docs — *Behavior changes: Apps targeting Android 15 or higher (Sensitive notifications)* (`developer.android.com`).
 
 ---
 
@@ -57,7 +61,8 @@ Apps targeting API 34+ must declare `android:foregroundServiceType` on `<service
   - `android.permission.ACCESS_NETWORK_STATE`
   - `android.permission.ACCESS_WIFI_STATE`
   - `android.permission.CHANGE_WIFI_MULTICAST_STATE`
-- **MulticastLock:** Android's Wi-Fi stack filters out multicast packets by default to save power. During active `NsdManager` discovery for `_ecosync._tcp`, acquire `WifiManager.MulticastLock` (`setReferenceCounted(true)`, `acquire()`) and call `release()` as soon as discovery stops so the Wi-Fi chip is not kept awake unnecessarily.
+  - `android.permission.ACCESS_LOCAL_NETWORK` (required at runtime on Android 17 / `targetSdk 37`)
+- **MulticastLock:** Acquire `WifiManager.MulticastLock` (`setReferenceCounted(true)`, `acquire()`) during active `NsdManager` discovery for `_ecosync._tcp` so the Wi-Fi hardware multicast filter does not drop mDNS packets, and call `release()` when discovery stops.
 - *Source:* Android Developer docs — *Use network service discovery (`NsdManager`)* & `WifiManager.MulticastLock` (`developer.android.com`).
 
 ---
@@ -70,10 +75,10 @@ Apps targeting API 34+ must declare `android:foregroundServiceType` on `<service
   2. Open **Settings → Apps → EcoSync → ⋮ (three-dot menu) → Allow restricted settings** and authenticate with PIN/biometric.
   3. Return to the permission screen and enable the toggle.
 - *Note:* Phase 1 (pairing, foreground service, `NsdManager`, QR camera) does **not** use `NotificationListenerService` or Accessibility Services, so Phase 1 sideloading is not blocked by Restricted Settings.
-- *Source:* Android Developer / Google Help documentation — *Restricted settings on Android 13+* (`support.google.com` / `developer.android.com`).
+- *Source:* Android Developer / Google Help documentation — *Restricted settings on Android 13+* (`developer.android.com` / `support.google.com`).
 
 ---
 
-## Unconfirmed / Device-Specific Items
-- Exact URLs in search results were Google grounding redirect links, so page titles are cited rather than raw canonical URLs.
-- OEM-specific behavior (such as Samsung One UI background/sleeping-app policies) is not part of AOSP docs and will be verified directly on the target Samsung device during Android testing.
+## Unconfirmed Items
+- Exact `android.Manifest.permission.ACCESS_LOCAL_NETWORK` constant availability and `Build.VERSION_CODES` constant name in `android-37` SDK headers cannot be confirmed locally until SDK Platform 37 is installed on this Mac.
+- Samsung One UI 9.0-specific permission dialog wording and background battery behavior will be verified directly on the Galaxy S23 during device testing.
