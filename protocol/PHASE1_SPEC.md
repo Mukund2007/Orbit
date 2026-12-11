@@ -39,7 +39,7 @@ Encoding format: UTF-8 JSON (or `ecosync://pair?d=<base64url>`).
 {
   "v": 1,
   "deviceId": "mac-uuid-v4",
-  "deviceName": "Mukund's MacBook Pro",
+  "deviceName": "My MacBook Pro",
   "host": "192.168.1.42",
   "port": 8443,
   "certFingerprint": "SHA256:AB:CD:...",
@@ -90,7 +90,7 @@ Sent by Mac when `hello` is accepted.
 ```json
 {
   "deviceId": "mac-uuid-v4",
-  "deviceName": "Mukund's MacBook Pro",
+  "deviceName": "My MacBook Pro",
   "sessionId": "session-uuid-v4",
   "heartbeatIntervalMs": 15000,
   "deviceSecret": "64-char-hex-32-byte-secret-on-initial-pair-only"
