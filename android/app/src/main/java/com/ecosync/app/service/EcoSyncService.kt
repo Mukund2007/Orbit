@@ -529,7 +529,15 @@ class EcoSyncService : Service() {
 
         val request = Request.Builder().url("wss://$target").build()
         val androidId = store.getOrCreateAndroidDeviceId()
-        val androidName = Build.MODEL ?: "Android Device"
+        val systemName = try {
+            android.provider.Settings.Global.getString(
+                contentResolver,
+                android.provider.Settings.Global.DEVICE_NAME,
+            )?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+        val androidName = systemName ?: Build.MODEL ?: "Android Device"
 
         activeSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {

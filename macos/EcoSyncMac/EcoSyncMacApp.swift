@@ -31,7 +31,7 @@ struct EcoSyncMacApp: App {
             if appDelegate.appState.isConnected {
                 HStack(spacing: 5) {
                     Image(systemName: "iphone")
-                    Text(appDelegate.appState.connectedDeviceName ?? appDelegate.appState.pairedDeviceName ?? "EcoSync")
+                    Text(appDelegate.appState.displayPhoneName)
                     if let pct = appDelegate.appState.phoneBatteryPercent {
                         Text("·")
                         Image(systemName: appDelegate.appState.phoneIsCharging ? "battery.100percent.bolt" : "battery.75percent")
@@ -158,7 +158,7 @@ private struct MenuBarPopoverView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(appState.connectedDeviceName ?? appState.pairedDeviceName ?? "No Device Paired")
+                    Text(appState.displayPhoneName)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                     Text(

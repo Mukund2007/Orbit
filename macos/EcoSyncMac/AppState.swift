@@ -23,6 +23,19 @@ final class AppState {
     private enum DefaultsKey {
         static let autoSyncClipboard = "ecosync.autoSyncClipboard"
         static let mirrorNotifications = "ecosync.mirrorNotifications"
+        static let customPhoneName = "ecosync.customPhoneName"
+    }
+
+    var customPhoneName: String = UserDefaults.standard.string(forKey: DefaultsKey.customPhoneName) ?? "" {
+        didSet {
+            UserDefaults.standard.set(customPhoneName, forKey: DefaultsKey.customPhoneName)
+        }
+    }
+
+    var displayPhoneName: String {
+        let trimmed = customPhoneName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return connectedDeviceName ?? pairedDeviceName ?? "No Device Paired"
     }
 
     var autoSyncClipboard: Bool = UserDefaults.standard.bool(forKey: DefaultsKey.autoSyncClipboard) {
@@ -331,6 +344,7 @@ final class AppState {
         isConnected = false
         connectedDeviceName = nil
         pairedDeviceName = nil
+        customPhoneName = ""
         transferProgress = nil
         phoneWallpaperImage = nil
         Self.deleteSavedWallpaper()

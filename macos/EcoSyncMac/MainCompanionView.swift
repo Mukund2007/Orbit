@@ -17,6 +17,8 @@ struct MainCompanionView: View {
     @State private var showHistoryInNotifTab: Bool = false
     @State private var showConnectionPopover: Bool = false
     @State private var showSoundPopover: Bool = false
+    @State private var isEditingPhoneName: Bool = false
+    @State private var phoneNameDraft: String = ""
     @State private var isDropTargeted: Bool = false
 
     var body: some View {
@@ -59,10 +61,41 @@ struct MainCompanionView: View {
             .padding(.top, 10)
             .padding(.horizontal, 14)
 
-            Text(appState.connectedDeviceName ?? appState.pairedDeviceName ?? "No Device Paired")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.92))
-                .lineLimit(1)
+            if isEditingPhoneName {
+                HStack(spacing: 6) {
+                    TextField("Phone Name", text: $phoneNameDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .onSubmit {
+                            appState.customPhoneName = phoneNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                            isEditingPhoneName = false
+                        }
+                    Button("Save") {
+                        appState.customPhoneName = phoneNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        isEditingPhoneName = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 18)
+            } else {
+                HStack(spacing: 6) {
+                    Text(appState.displayPhoneName)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                    Button {
+                        phoneNameDraft = appState.customPhoneName.isEmpty ? appState.displayPhoneName : appState.customPhoneName
+                        isEditingPhoneName = true
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Rename Phone")
+                }
+            }
 
             phonePreviewCard
                 .padding(.horizontal, 18)
@@ -321,7 +354,7 @@ struct MainCompanionView: View {
                 Label("Device", systemImage: "iphone")
                     .font(.subheadline)
                 Spacer()
-                Text(appState.connectedDeviceName ?? appState.pairedDeviceName ?? "Not Paired")
+                Text(appState.displayPhoneName)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
             }
@@ -741,7 +774,7 @@ struct MainCompanionView: View {
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(appState.connectedDeviceName ?? appState.pairedDeviceName ?? "Not Paired")
+                            Text(appState.displayPhoneName)
                                 .font(.subheadline.weight(.medium))
                             Text("TLS 1.3 WebSocket · Port \(String(appState.boundPort))")
                                 .font(.caption)
@@ -754,6 +787,22 @@ struct MainCompanionView: View {
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
                         .disabled(!appState.isListenerReady)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField(
+                            "Custom Phone Name (e.g. Mukund's S23)",
+                            text: $appState.customPhoneName
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        if !appState.customPhoneName.isEmpty {
+                            Button("Reset") {
+                                appState.customPhoneName = ""
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                     }
 
                     Divider()
