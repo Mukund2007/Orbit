@@ -215,6 +215,24 @@ struct DeviceStatePayload: Codable, Equatable {
     let muted: Bool
     let brightness: Double?
     let ringerMode: String?
+    let batteryPercent: Int?
+    let isCharging: Bool?
+
+    init(
+        volume: Double,
+        muted: Bool,
+        brightness: Double?,
+        ringerMode: String?,
+        batteryPercent: Int? = nil,
+        isCharging: Bool? = nil
+    ) {
+        self.volume = volume
+        self.muted = muted
+        self.brightness = brightness
+        self.ringerMode = ringerMode
+        self.batteryPercent = batteryPercent
+        self.isCharging = isCharging
+    }
 }
 
 struct DeviceControlPayload: Codable, Equatable {

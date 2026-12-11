@@ -1,7 +1,10 @@
 package com.ecosync.app.data
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioManager
+import android.os.BatteryManager
 import com.ecosync.app.protocol.DeviceControlPayload
 import com.ecosync.app.protocol.DeviceStatePayload
 import kotlin.math.roundToInt
@@ -31,19 +34,41 @@ object DeviceControlMapper {
     }
 }
 
-class DeviceControlManager(context: Context) {
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+class DeviceControlManager(private val appContext: Context) {
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     fun currentState(): DeviceStatePayload {
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val muted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
+        val (batteryPercent, isCharging) = readBatteryInfo()
         return DeviceStatePayload(
             volume = DeviceControlMapper.volumeIndexToNormalized(curVol, maxVol),
             muted = muted,
             brightness = null,
             ringerMode = DeviceControlMapper.ringerModeToString(audioManager.ringerMode),
+            batteryPercent = batteryPercent,
+            isCharging = isCharging,
         )
+    }
+
+    private fun readBatteryInfo(): Pair<Int?, Boolean?> {
+        val sticky = try {
+            appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (_: Exception) {
+            null
+        } ?: return null to null
+        val level = sticky.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = sticky.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        val pct = if (level >= 0 && scale > 0) {
+            ((level * 100f) / scale.toFloat()).roundToInt().coerceIn(0, 100)
+        } else {
+            null
+        }
+        val status = sticky.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        return pct to charging
     }
 
     fun applyControl(control: DeviceControlPayload): Pair<DeviceStatePayload, String?> {

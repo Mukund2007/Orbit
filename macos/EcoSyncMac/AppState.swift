@@ -43,6 +43,8 @@ final class AppState {
     var phoneVolume: Double = 0.5
     var phoneMuted: Bool = false
     var phoneRingerMode: String = "normal"
+    var phoneBatteryPercent: Int?
+    var phoneIsCharging: Bool = false
     var hasPhoneDeviceState: Bool = false
     var phoneControlError: String?
 
@@ -55,6 +57,7 @@ final class AppState {
     private let floatingPopup = FloatingPopupController()
     private var certFingerprint: String = ""
     private var countdownTimer: Timer?
+    private var batteryRefreshTimer: Timer?
 
     init() {
         EcoSyncLogger.onNewEntry = { [weak self] in
@@ -199,6 +202,12 @@ final class AppState {
                     if let ringer = state.ringerMode {
                         self.phoneRingerMode = ringer
                     }
+                    if let pct = state.batteryPercent {
+                        self.phoneBatteryPercent = pct
+                    }
+                    if let charging = state.isCharging {
+                        self.phoneIsCharging = charging
+                    }
                     self.hasPhoneDeviceState = true
                     self.phoneControlError = nil
                 }
@@ -228,13 +237,17 @@ final class AppState {
                     if connected {
                         self.clipboardMonitor?.start()
                         self.server?.sendDeviceState(self.deviceController.currentState())
+                        self.startBatteryRefreshTimer()
                         if self.isPairWindowOpen {
                             self.endPairingSession(reason: "paired")
                         }
                     } else {
                         self.clipboardMonitor?.stop()
+                        self.stopBatteryRefreshTimer()
                         self.floatingPopup.hide()
                         self.hasPhoneDeviceState = false
+                        self.phoneBatteryPercent = nil
+                        self.phoneIsCharging = false
                         self.phoneControlError = nil
                     }
                 }
@@ -360,6 +373,21 @@ final class AppState {
                 EcoSyncLogger.log("File", "Failed to prepare file: \(error.localizedDescription)")
             }
         }
+    }
+
+    private func startBatteryRefreshTimer() {
+        batteryRefreshTimer?.invalidate()
+        batteryRefreshTimer = Timer.scheduledTimer(withTimeInterval: 45.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isConnected else { return }
+                self.server?.sendDeviceState(self.deviceController.currentState())
+            }
+        }
+    }
+
+    private func stopBatteryRefreshTimer() {
+        batteryRefreshTimer?.invalidate()
+        batteryRefreshTimer = nil
     }
 
     private func startCountdown() {

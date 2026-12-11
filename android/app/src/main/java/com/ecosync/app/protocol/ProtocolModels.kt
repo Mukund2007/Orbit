@@ -210,6 +210,8 @@ data class DeviceStatePayload(
     val muted: Boolean,
     val brightness: Double? = null,
     val ringerMode: String? = null,
+    val batteryPercent: Int? = null,
+    val isCharging: Boolean? = null,
 ) {
     companion object {
         fun fromJson(obj: JSONObject): DeviceStatePayload = DeviceStatePayload(
@@ -221,6 +223,16 @@ data class DeviceStatePayload(
                 null
             },
             ringerMode = obj.optString("ringerMode").takeIf { it.isNotEmpty() },
+            batteryPercent = if (obj.has("batteryPercent") && !obj.isNull("batteryPercent")) {
+                obj.optInt("batteryPercent").coerceIn(0, 100)
+            } else {
+                null
+            },
+            isCharging = if (obj.has("isCharging") && !obj.isNull("isCharging")) {
+                obj.optBoolean("isCharging")
+            } else {
+                null
+            },
         )
     }
 }
@@ -474,6 +486,8 @@ object EnvelopeBuilder {
             put("muted", state.muted)
             if (state.brightness != null) put("brightness", state.brightness)
             if (state.ringerMode != null) put("ringerMode", state.ringerMode)
+            if (state.batteryPercent != null) put("batteryPercent", state.batteryPercent)
+            if (state.isCharging != null) put("isCharging", state.isCharging)
         }
         return wrap("device_state", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }

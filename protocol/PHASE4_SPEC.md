@@ -12,13 +12,17 @@ Sent upon authenticated connection and whenever local sound/brightness/ringer st
   "volume": 0.65,
   "muted": false,
   "brightness": 0.44,
-  "ringerMode": "normal"
+  "ringerMode": "normal",
+  "batteryPercent": 82,
+  "isCharging": true
 }
 ```
 - `volume`: normalized `0.0...1.0` (Mac default output volume; Android `STREAM_MUSIC` media volume).
 - `muted`: `true` if output/media stream is muted.
 - `brightness`: optional normalized `0.0...1.0` (Mac main display brightness; `null` from Android).
 - `ringerMode`: optional `"normal" | "vibrate" | "silent"` (from Android; `null` from Mac).
+- `batteryPercent`: optional integer `0...100` representing the sender's current battery level.
+- `isCharging`: optional boolean (`true` when charging or plugged in).
 
 ## 2. `device_control` (Android ↔ Mac)
 ```json

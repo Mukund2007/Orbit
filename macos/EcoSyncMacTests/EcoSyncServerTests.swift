@@ -991,11 +991,20 @@ final class EcoSyncServerTests: XCTestCase {
         let (client, _) = try await pairClient(server: server, store: store)
 
         try await client.send(Envelope(type: .deviceControl, payload: DeviceControlPayload(target: "brightness", value: 0.72)))
-        try await client.send(Envelope(type: .deviceState, payload: DeviceStatePayload(volume: 0.4, muted: false, brightness: nil, ringerMode: "vibrate")))
+        try await client.send(Envelope(type: .deviceState, payload: DeviceStatePayload(
+            volume: 0.4,
+            muted: false,
+            brightness: nil,
+            ringerMode: "vibrate",
+            batteryPercent: 84,
+            isCharging: true
+        )))
         try await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertEqual(receivedControl?.target, "brightness")
         XCTAssertEqual(receivedControl?.value ?? 0, 0.72, accuracy: 0.001)
         XCTAssertEqual(receivedState?.ringerMode, "vibrate")
+        XCTAssertEqual(receivedState?.batteryPercent, 84)
+        XCTAssertEqual(receivedState?.isCharging, true)
 
         server.sendDeviceControl(DeviceControlPayload(target: "ringer_mode", stringValue: "vibrate"))
         let outboundCtrl: Envelope<DeviceControlPayload> = try await client.receive(Envelope<DeviceControlPayload>.self)

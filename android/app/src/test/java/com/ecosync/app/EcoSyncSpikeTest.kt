@@ -555,7 +555,14 @@ class EcoSyncSpikeTest {
 
         val stateEnv = EnvelopeHeader.parse(
             EnvelopeBuilder.buildDeviceState(
-                DeviceStatePayload(volume = 0.7, muted = false, brightness = 0.45, ringerMode = "normal"),
+                DeviceStatePayload(
+                    volume = 0.7,
+                    muted = false,
+                    brightness = 0.45,
+                    ringerMode = "normal",
+                    batteryPercent = 82,
+                    isCharging = true,
+                ),
             ),
         )
         assertEquals("device_state", stateEnv.type)
@@ -563,6 +570,8 @@ class EcoSyncSpikeTest {
         assertEquals(0.7, parsedState.volume, 0.001)
         assertEquals(0.45, parsedState.brightness!!, 0.001)
         assertEquals("normal", parsedState.ringerMode)
+        assertEquals(82, parsedState.batteryPercent)
+        assertEquals(true, parsedState.isCharging)
 
         val ctrlEnv = EnvelopeHeader.parse(
             EnvelopeBuilder.buildDeviceControl(

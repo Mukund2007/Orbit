@@ -939,6 +939,23 @@ private fun StatusHeroCard(snapshot: ServiceStatusSnapshot) {
                     }
                 }
 
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (snapshot.phase == ConnectionPhase.CONNECTED && snapshot.macBatteryPercent != null) {
+                        val chargingTag = if (snapshot.macIsCharging) " ⚡" else ""
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            shape = CircleShape,
+                        ) {
+                            Text(
+                                "Mac ${snapshot.macBatteryPercent}%$chargingTag",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+
                 snapshot.lastLatencyMs?.let { ms ->
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,

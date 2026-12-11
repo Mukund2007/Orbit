@@ -128,6 +128,18 @@ private struct MenuBarPopoverView: View {
                     .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if appState.isConnected, let pct = appState.phoneBatteryPercent {
+                    HStack(spacing: 3) {
+                        Image(systemName: appState.phoneIsCharging ? "battery.100percent.bolt" : "battery.75percent")
+                            .foregroundStyle(appState.phoneIsCharging ? .green : (pct <= 20 ? .red : .secondary))
+                        Text("\(pct)%")
+                            .font(.caption.monospacedDigit().weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                }
                 Button {
                     openPairWindow()
                 } label: {

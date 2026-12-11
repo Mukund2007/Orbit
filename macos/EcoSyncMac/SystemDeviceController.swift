@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import AudioToolbox
+import IOKit.ps
 
 protocol SystemDeviceControlling: AnyObject {
     func currentState() -> DeviceStatePayload
@@ -69,12 +70,34 @@ final class MacSystemDeviceController: SystemDeviceControlling {
     }
 
     func currentState() -> DeviceStatePayload {
-        DeviceStatePayload(
+        let battery = getBatteryInfo()
+        return DeviceStatePayload(
             volume: getVolume() ?? 0.5,
             muted: isMuted() ?? false,
             brightness: getBrightness(),
-            ringerMode: nil
+            ringerMode: nil,
+            batteryPercent: battery.percent,
+            isCharging: battery.isCharging
         )
+    }
+
+    func getBatteryInfo() -> (percent: Int?, isCharging: Bool?) {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef] else {
+            return (nil, nil)
+        }
+        for ps in list {
+            guard let desc = IOPSGetPowerSourceDescription(snapshot, ps)?.takeUnretainedValue() as? [String: Any] else {
+                continue
+            }
+            if let current = desc[kIOPSCurrentCapacityKey] as? Int,
+               let maxCap = desc[kIOPSMaxCapacityKey] as? Int, maxCap > 0 {
+                let pct = min(max(Int((Double(current) / Double(maxCap)) * 100.0), 0), 100)
+                let charging = (desc[kIOPSIsChargingKey] as? Bool) ?? false
+                return (pct, charging)
+            }
+        }
+        return (nil, nil)
     }
 
     func getVolume() -> Double? {

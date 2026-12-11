@@ -102,6 +102,8 @@ data class ServiceStatusSnapshot(
     val macVolume: Double? = null,
     val macMuted: Boolean = false,
     val macBrightness: Double? = null,
+    val macBatteryPercent: Int? = null,
+    val macIsCharging: Boolean = false,
     val deviceControlError: String? = null,
 )
 
@@ -125,12 +127,16 @@ class EcoSyncService : Service() {
     private var telephonyManager: TelephonyManager? = null
     private var callStateCallback: Any? = null
     private var audioReceiverRegistered = false
+    private var lastSentDeviceState: DeviceStatePayload? = null
 
     private val audioStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val ws = activeSocket ?: return
             val state = deviceControlManager.currentState()
-            ws.send(EnvelopeBuilder.buildDeviceState(state))
+            if (state != lastSentDeviceState) {
+                lastSentDeviceState = state
+                ws.send(EnvelopeBuilder.buildDeviceState(state))
+            }
         }
     }
 
@@ -588,7 +594,9 @@ class EcoSyncService : Service() {
                         backoffAttempt = 0,
                         deviceControlError = null,
                     )
-                    webSocket.send(EnvelopeBuilder.buildDeviceState(deviceControlManager.currentState()))
+                    val initialState = deviceControlManager.currentState()
+                    lastSentDeviceState = initialState
+                    webSocket.send(EnvelopeBuilder.buildDeviceState(initialState))
                     startHeartbeatLoop(webSocket)
                 }
 
@@ -710,6 +718,8 @@ class EcoSyncService : Service() {
                         macVolume = state.volume,
                         macMuted = state.muted,
                         macBrightness = state.brightness ?: _status.value.macBrightness,
+                        macBatteryPercent = state.batteryPercent ?: _status.value.macBatteryPercent,
+                        macIsCharging = state.isCharging ?: _status.value.macIsCharging,
                     )
                 }
 
@@ -867,6 +877,7 @@ class EcoSyncService : Service() {
         val filter = IntentFilter().apply {
             addAction("android.media.VOLUME_CHANGED_ACTION")
             addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
         }
         try {
             ContextCompat.registerReceiver(this, audioStateReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
@@ -979,6 +990,8 @@ class EcoSyncService : Service() {
         macVolume: Double? = _status.value.macVolume,
         macMuted: Boolean = _status.value.macMuted,
         macBrightness: Double? = _status.value.macBrightness,
+        macBatteryPercent: Int? = _status.value.macBatteryPercent,
+        macIsCharging: Boolean = _status.value.macIsCharging,
         deviceControlError: String? = _status.value.deviceControlError,
     ) {
         _status.value = ServiceStatusSnapshot(
@@ -995,6 +1008,8 @@ class EcoSyncService : Service() {
             macVolume = macVolume,
             macMuted = macMuted,
             macBrightness = macBrightness,
+            macBatteryPercent = macBatteryPercent,
+            macIsCharging = macIsCharging,
             deviceControlError = deviceControlError,
         )
     }
