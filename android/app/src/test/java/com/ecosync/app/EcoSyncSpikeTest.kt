@@ -671,6 +671,78 @@ class EcoSyncSpikeTest {
         assertFalse(errEnv.payload.getBoolean("ok"))
         assertEquals("No launch intent for com.whatsapp", errEnv.payload.getString("error"))
     }
+
+    @Test
+    fun socketFailureClassifierDistinguishesRefusedTimeoutTlsAndClosed() {
+        assertEquals("refused", com.ecosync.app.diagnostics.SocketFailureClassifier.classify(java.net.ConnectException("Connection refused")))
+        assertEquals("timeout", com.ecosync.app.diagnostics.SocketFailureClassifier.classify(java.net.SocketTimeoutException("connect timed out")))
+        assertEquals("TLS", com.ecosync.app.diagnostics.SocketFailureClassifier.classify(javax.net.ssl.SSLHandshakeException("Pin mismatch")))
+        assertEquals("closed", com.ecosync.app.diagnostics.SocketFailureClassifier.classify(java.io.EOFException("EOF")))
+    }
+
+    @Test
+    fun simulatedStalePortNsdTimeoutAndNetworkLossSequence() {
+        // 1. Saved credentials point to stale port 8765 after Mac restarted on 54321
+        var savedHost = "192.168.1.10"
+        var savedPort = 8765
+        var activeNetId: Long? = 100L
+        var backoffAttempt = 0
+        val events = mutableListOf<String>()
+
+        fun simulateConnectAttempt(discovered: com.ecosync.app.network.DiscoveredHost?, serverListeningPort: Int): String {
+            val targetHost = discovered?.host ?: savedHost
+            val targetPort = discovered?.port ?: savedPort
+            if (discovered != null) {
+                savedHost = targetHost
+                savedPort = targetPort
+            }
+            if (activeNetId == null) {
+                events.add("fail:no_network")
+                return "no_network"
+            }
+            return if (targetPort == serverListeningPort) {
+                backoffAttempt = 0
+                events.add("connected:$targetHost:$targetPort:net=$activeNetId")
+                "connected"
+            } else {
+                backoffAttempt += 1
+                val cls = com.ecosync.app.diagnostics.SocketFailureClassifier.classify(
+                    java.net.ConnectException("Failed to connect to $targetHost:$targetPort"),
+                )
+                events.add("fail:$cls:$targetHost:$targetPort:net=$activeNetId")
+                cls
+            }
+        }
+
+        // Step A: Wi-Fi lost -> activeNetId cleared
+        activeNetId = null
+        assertEquals("no_network", simulateConnectAttempt(discovered = null, serverListeningPort = 54321))
+
+        // Step B: Wi-Fi restored on new Network handle (200L), but NSD times out (null) -> falls back to stale 8765 -> refused
+        activeNetId = 200L
+        backoffAttempt = 0
+        assertEquals("refused", simulateConnectAttempt(discovered = null, serverListeningPort = 54321))
+        assertEquals(1, backoffAttempt)
+
+        // Step C: NSD succeeds on retry -> updates savedPort to 54321 -> connected
+        assertEquals(
+            "connected",
+            simulateConnectAttempt(
+                discovered = com.ecosync.app.network.DiscoveredHost("192.168.1.10", 54321),
+                serverListeningPort = 54321,
+            ),
+        )
+        assertEquals(0, backoffAttempt)
+        assertEquals(54321, savedPort)
+        assertEquals(
+            listOf(
+                "fail:no_network",
+                "fail:refused:192.168.1.10:8765:net=200",
+                "connected:192.168.1.10:54321:net=200",
+            ),
+            events,
+        )
+    }
 }
 
 private class FakeX509Certificate(private val derBytes: ByteArray) : X509Certificate() {
