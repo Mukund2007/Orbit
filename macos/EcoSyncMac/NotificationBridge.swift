@@ -172,6 +172,40 @@ final class SystemNotificationCenter: NSObject, NotificationPresenting, UNUserNo
     }
 }
 
+struct NotificationPresentationDecision: Equatable {
+    let postSystemBanner: Bool
+    let showFloatingHud: Bool
+}
+
+enum NotificationPresentationPolicy {
+    static func decideNonCall(systemNotifMode: String) -> NotificationPresentationDecision {
+        switch systemNotifMode {
+        case "system_only":
+            return NotificationPresentationDecision(postSystemBanner: true, showFloatingHud: false)
+        case "hud_only", "default":
+            return NotificationPresentationDecision(postSystemBanner: false, showFloatingHud: true)
+        default:
+            return NotificationPresentationDecision(postSystemBanner: false, showFloatingHud: true)
+        }
+    }
+
+    static func decideCall(callAlertMode: String, callState: String?) -> NotificationPresentationDecision {
+        switch callAlertMode {
+        case "off":
+            return NotificationPresentationDecision(postSystemBanner: false, showFloatingHud: false)
+        case "banner":
+            return NotificationPresentationDecision(
+                postSystemBanner: callState == nil || callState == "ringing",
+                showFloatingHud: false
+            )
+        case "popup":
+            return NotificationPresentationDecision(postSystemBanner: false, showFloatingHud: true)
+        default:
+            return NotificationPresentationDecision(postSystemBanner: false, showFloatingHud: true)
+        }
+    }
+}
+
 @MainActor
 final class NotificationBridge {
     private let presenter: NotificationPresenting
@@ -180,6 +214,8 @@ final class NotificationBridge {
     var syncDismissals: Bool = true
     var hideMessageContent: Bool = true
     var showCallerIdentity: Bool = true
+    var postSystemBannerForNonCalls: Bool = true
+    var postSystemBannerForCalls: Bool = true
     var mutedPackages: Set<String> = []
     private(set) var activeNotifications: [NotifPostPayload] = []
     private(set) var activeCall: NotifPostPayload?
@@ -309,7 +345,9 @@ final class NotificationBridge {
                 isCall: true,
                 outcomeBadge: badge
             )
-            presenter.postNotification(displayedCall)
+            if postSystemBannerForCalls {
+                presenter.postNotification(displayedCall)
+            }
             onUpdate?()
             return
         } else {
@@ -329,12 +367,12 @@ final class NotificationBridge {
                 isCall: lower.contains("missed call"),
                 outcomeBadge: badge
             )
-            presenter.postNotification(displayed)
+            if postSystemBannerForNonCalls {
+                presenter.postNotification(displayed)
+            }
             onUpdate?()
             return
         }
-        presenter.postNotification(payload)
-        onUpdate?()
     }
 
     func handleInboundDismiss(_ payload: NotifDismissPayload) {

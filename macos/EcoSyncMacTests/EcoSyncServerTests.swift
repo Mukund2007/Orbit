@@ -1688,6 +1688,73 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertEqual(server.restartCount, 1)
     }
 
+    @MainActor
+    func testNotificationPresentationPolicyNeverOverlapsSystemBannerAndFloatingHud() {
+        for mode in ["default", "hud_only", "system_only", "unexpected"] {
+            let d = NotificationPresentationPolicy.decideNonCall(systemNotifMode: mode)
+            XCTAssertFalse(d.postSystemBanner && d.showFloatingHud, "mode=\(mode) must not show both banners")
+        }
+        XCTAssertEqual(
+            NotificationPresentationPolicy.decideNonCall(systemNotifMode: "default"),
+            NotificationPresentationDecision(postSystemBanner: false, showFloatingHud: true)
+        )
+        XCTAssertEqual(
+            NotificationPresentationPolicy.decideNonCall(systemNotifMode: "system_only"),
+            NotificationPresentationDecision(postSystemBanner: true, showFloatingHud: false)
+        )
+
+        for callMode in ["popup", "banner", "off"] {
+            for state in [nil, "ringing", "active", "ending"] {
+                let d = NotificationPresentationPolicy.decideCall(callAlertMode: callMode, callState: state)
+                XCTAssertFalse(d.postSystemBanner && d.showFloatingHud, "callMode=\(callMode) state=\(state ?? "nil") must not overlap")
+            }
+        }
+        XCTAssertEqual(
+            NotificationPresentationPolicy.decideCall(callAlertMode: "popup", callState: "ringing"),
+            NotificationPresentationDecision(postSystemBanner: false, showFloatingHud: true)
+        )
+        XCTAssertEqual(
+            NotificationPresentationPolicy.decideCall(callAlertMode: "banner", callState: "ringing"),
+            NotificationPresentationDecision(postSystemBanner: true, showFloatingHud: false)
+        )
+        XCTAssertEqual(
+            NotificationPresentationPolicy.decideCall(callAlertMode: "off", callState: "ringing"),
+            NotificationPresentationDecision(postSystemBanner: false, showFloatingHud: false)
+        )
+
+        final class SpyPresenter: NotificationPresenting {
+            var posted: [NotifPostPayload] = []
+            func requestAuthorizationIfNeeded() {}
+            func postNotification(_ notif: NotifPostPayload) { posted.append(notif) }
+            func removeNotification(notifId: String) {}
+            func removeAllMirrored() {}
+        }
+
+        let spy = SpyPresenter()
+        let bridge = NotificationBridge(presenter: spy)
+        bridge.isEnabled = true
+        bridge.postSystemBannerForNonCalls = false
+        bridge.postSystemBannerForCalls = false
+
+        let msg = NotifPostPayload(
+            notifId: "n-hud-1",
+            packageName: "com.olx.southasia",
+            appName: "OLX India",
+            title: "Alert",
+            text: "Body",
+            timestampMs: 1_700_000_000_000,
+            canReply: false,
+            replyLabel: nil,
+            isCall: false,
+            callState: nil,
+            callConnectedAtMs: nil,
+            callElapsedMs: nil
+        )
+        bridge.handleInboundPost(msg)
+        XCTAssertTrue(spy.posted.isEmpty)
+        XCTAssertEqual(bridge.activeNotifications.count, 1)
+    }
+
     func testLogsNeverContainSecretsFingerprintsClipboardNotificationOrFileNames() async throws {
         let store = makeStore()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ecosync-log-privacy-\(UUID().uuidString)")

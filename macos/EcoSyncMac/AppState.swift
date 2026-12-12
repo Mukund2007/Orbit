@@ -64,7 +64,10 @@ final class AppState {
     }
 
     var systemNotifMode: String = UserDefaults.standard.string(forKey: DefaultsKey.systemNotifMode) ?? "default" {
-        didSet { UserDefaults.standard.set(systemNotifMode, forKey: DefaultsKey.systemNotifMode) }
+        didSet {
+            UserDefaults.standard.set(systemNotifMode, forKey: DefaultsKey.systemNotifMode)
+            syncNotificationPresentationFlags()
+        }
     }
 
     var hideMessageContent: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.hideMessageContent) as? Bool) ?? true {
@@ -82,7 +85,10 @@ final class AppState {
     }
 
     var callAlertMode: String = UserDefaults.standard.string(forKey: DefaultsKey.callAlertMode) ?? "popup" {
-        didSet { UserDefaults.standard.set(callAlertMode, forKey: DefaultsKey.callAlertMode) }
+        didSet {
+            UserDefaults.standard.set(callAlertMode, forKey: DefaultsKey.callAlertMode)
+            syncNotificationPresentationFlags()
+        }
     }
 
     var ringForCalls: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.ringForCalls) as? Bool) ?? true {
@@ -258,6 +264,7 @@ final class AppState {
             notifBridge.hideMessageContent = hideMessageContent
             notifBridge.showCallerIdentity = showCallerIdentity
             self.notificationBridge = notifBridge
+            syncNotificationPresentationFlags()
 
             var serverConfig = EcoSyncServer.Configuration()
             serverConfig.preferredPort = preferredServerPort
@@ -316,7 +323,7 @@ final class AppState {
                     }
                     notifBridge.handleInboundPost(payload)
                     if payload.isCall, let call = notifBridge.activeCall {
-                        if self.callAlertMode == "popup" {
+                        if NotificationPresentationPolicy.decideCall(callAlertMode: self.callAlertMode, callState: payload.callState).showFloatingHud {
                             self.floatingPopup.showCall(
                                 call,
                                 statusMessage: notifBridge.callStatusMessage,
@@ -328,7 +335,7 @@ final class AppState {
                         if payload.callState == "ringing" && self.ringForCalls && self.callAlertMode != "off" {
                             NSSound.beep()
                         }
-                    } else if !payload.isCall && self.systemNotifMode != "system_only" {
+                    } else if !payload.isCall && NotificationPresentationPolicy.decideNonCall(systemNotifMode: self.systemNotifMode).showFloatingHud {
                         let popupPayload = notifBridge.displayPayload(for: payload)
                         self.floatingPopup.showNotification(
                             popupPayload,
@@ -677,6 +684,16 @@ final class AppState {
     private func stopBatteryRefreshTimer() {
         batteryRefreshTimer?.invalidate()
         batteryRefreshTimer = nil
+    }
+
+    private func syncNotificationPresentationFlags() {
+        notificationBridge?.postSystemBannerForNonCalls = NotificationPresentationPolicy.decideNonCall(
+            systemNotifMode: systemNotifMode
+        ).postSystemBanner
+        notificationBridge?.postSystemBannerForCalls = NotificationPresentationPolicy.decideCall(
+            callAlertMode: callAlertMode,
+            callState: "ringing"
+        ).postSystemBanner
     }
 
     private func startCountdown() {
