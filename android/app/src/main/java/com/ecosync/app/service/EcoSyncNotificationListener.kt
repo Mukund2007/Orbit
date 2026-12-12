@@ -10,6 +10,7 @@ import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Resources
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -50,6 +51,14 @@ class EcoSyncNotificationListener : NotificationListenerService() {
     )
 
     private val cache = ConcurrentHashMap<String, CachedEntry>()
+    private val systemRedactedPlaceholder: String? by lazy {
+        try {
+            val resId = Resources.getSystem().getIdentifier("redacted_notification_message", "string", "android")
+            if (resId != 0) Resources.getSystem().getString(resId) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -96,6 +105,7 @@ class EcoSyncNotificationListener : NotificationListenerService() {
                 title = rawTitle,
                 text = text,
                 isSecret = isSecret,
+                redactedPlaceholder = systemRedactedPlaceholder,
             )
         ) {
             return

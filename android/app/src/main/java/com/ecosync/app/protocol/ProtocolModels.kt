@@ -302,7 +302,6 @@ data class LaunchAppPayload(
 
 object NotificationSanitizer {
     const val SELF_PACKAGE = "com.ecosync.app"
-    private const val SENSITIVE_HIDDEN_PLACEHOLDER = "Sensitive notification content hidden"
 
     fun shouldMirror(
         packageName: String,
@@ -312,12 +311,15 @@ object NotificationSanitizer {
         title: String,
         text: String,
         isSecret: Boolean = false,
+        redactedPlaceholder: String? = null,
     ): Boolean {
         if (packageName == SELF_PACKAGE) return false
         if (isGroupSummary) return false
         if (isOngoing && !isCall) return false
         if (isSecret) return false
-        if (text.contains(SENSITIVE_HIDDEN_PLACEHOLDER, ignoreCase = true)) return false
+        if (!redactedPlaceholder.isNullOrBlank() && text.contains(redactedPlaceholder, ignoreCase = true)) {
+            return false
+        }
         if (title.isBlank() && text.isBlank() && !isCall) return false
         return true
     }

@@ -375,7 +375,17 @@ class EcoSyncSpikeTest {
         assertFalse(NotificationSanitizer.shouldMirror("com.whatsapp", true, false, false, "Backup", "Running"))
         assertTrue(NotificationSanitizer.shouldMirror("com.whatsapp", true, false, true, "Alex", "Incoming call"))
         assertFalse(NotificationSanitizer.shouldMirror("com.whatsapp", false, true, false, "3 messages", ""))
-        assertFalse(NotificationSanitizer.shouldMirror("com.android.mms", false, false, false, "Messages", "Sensitive notification content hidden"))
+        assertFalse(
+            NotificationSanitizer.shouldMirror(
+                "com.android.mms",
+                false,
+                false,
+                false,
+                "Messages",
+                "Sensitive notification content hidden",
+                redactedPlaceholder = "Sensitive notification content hidden",
+            ),
+        )
         assertTrue(NotificationSanitizer.shouldMirror("com.whatsapp", false, false, false, "Alex", "Hello!"))
 
         val longText = "x".repeat(2_500)
@@ -385,10 +395,32 @@ class EcoSyncSpikeTest {
     }
 
     @Test
-    fun notificationSanitizerSkipsVisibilitySecretAndRedactedContent() {
+    fun notificationSanitizerSkipsVisibilitySecretAndNonEnglishRedactedContent() {
+        val frenchPlaceholder = "Contenu de notification sensible masqué"
         assertFalse(NotificationSanitizer.shouldMirror("com.whatsapp", false, false, false, "Alex", "Secret message", isSecret = true))
-        assertFalse(NotificationSanitizer.shouldMirror("com.android.mms", false, false, false, "Messages", "Sensitive notification content hidden"))
-        assertTrue(NotificationSanitizer.shouldMirror("com.whatsapp", false, false, false, "Alex", "Visible message", isSecret = false))
+        assertFalse(
+            NotificationSanitizer.shouldMirror(
+                "com.android.mms",
+                false,
+                false,
+                false,
+                "Messages",
+                frenchPlaceholder,
+                redactedPlaceholder = frenchPlaceholder,
+            ),
+        )
+        assertTrue(
+            NotificationSanitizer.shouldMirror(
+                "com.whatsapp",
+                false,
+                false,
+                false,
+                "Alex",
+                "Bonjour",
+                isSecret = false,
+                redactedPlaceholder = frenchPlaceholder,
+            ),
+        )
     }
 
     @Test
