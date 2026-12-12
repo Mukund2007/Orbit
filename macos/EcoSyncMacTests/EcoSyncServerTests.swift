@@ -1993,6 +1993,53 @@ final class EcoSyncServerTests: XCTestCase {
             XCTAssertFalse(allText.contains(s), "Logs must never include secrets")
         }
     }
+
+    func testSessionLifecycleTimeoutsAndWiFiPathAssociationEmitPublicLogs() async throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.helloTimeout = 0.25
+        config.idleTimeout = 0.35
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        // 1) Simulate Wi-Fi path association & disassociation without SSID
+        server.evaluatePathForTesting(pathSatisfied: true, previousAddresses: [], currentAddresses: ["10.78.254.141"])
+        server.evaluatePathForTesting(pathSatisfied: false, previousAddresses: ["10.78.254.141"], currentAddresses: [])
+
+        // 2) Open connection and let helloTimeout expire
+        let noHelloClient = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await Task.sleep(nanoseconds: 450_000_000)
+        noHelloClient.close()
+
+        // 3) Pair and let heartbeat/idle timeout expire
+        let (authClient, _) = try await pairClient(server: server, store: store)
+        try await Task.sleep(nanoseconds: 550_000_000)
+        authClient.close()
+
+        let publicEvents = EcoSyncLogger.recentEvents().filter(\.isPublic)
+        let serverMsgs = publicEvents.filter { $0.category == "Server" }.map(\.message)
+        let wifiMsgs = publicEvents.filter { $0.category == "WiFi" }.map(\.message)
+
+        XCTAssertTrue(serverMsgs.contains { $0.contains("NWListener state=ready") })
+        XCTAssertTrue(serverMsgs.contains { $0.contains("session_open id=") })
+        XCTAssertTrue(serverMsgs.contains { $0.contains("session_authenticated id=") && $0.contains("kind=initial") })
+        XCTAssertTrue(serverMsgs.contains { $0.contains("timeout_hello id=") })
+        XCTAssertTrue(serverMsgs.contains { $0.contains("session_close id=") && $0.contains("reason=hello_timeout") })
+        XCTAssertTrue(serverMsgs.contains { $0.contains("timeout_heartbeat_idle id=") })
+        XCTAssertTrue(serverMsgs.contains { $0.contains("session_close id=") && $0.contains("reason=heartbeat_idle_timeout") })
+        XCTAssertTrue(wifiMsgs.contains { $0.contains("wifi_path_association") && $0.contains("state=associated") })
+        XCTAssertTrue(wifiMsgs.contains { $0.contains("wifi_path_association") && $0.contains("state=disassociated") })
+    }
 }
 
 // MARK: - Test Loopback Client

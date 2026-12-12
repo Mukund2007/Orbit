@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Security
 import AppKit
+import SystemConfiguration
 
 struct RestartDecision: Equatable {
     let shouldRestart: Bool
@@ -79,6 +80,12 @@ final class EcoSyncServer: @unchecked Sendable {
     private var pendingRestartWorkItem: DispatchWorkItem?
     private var pendingRetryWorkItem: DispatchWorkItem?
     private var restartGeneration: Int = 0
+    private var nextSessionSeq: Int = 0
+    private var lastWifiLinkAssociated: Bool?
+    private var lastWifiPathAssociated: Bool?
+    private var knownWiFiInterfaces: Set<String> = ["en0"]
+    private var dynamicLinkStore: SCDynamicStore?
+    private var dynamicLinkWatcher: DynamicStoreLinkWatcher?
 
     private let portLock = NSLock()
     private var _boundPort: UInt16 = 0
@@ -507,13 +514,24 @@ final class EcoSyncServer: @unchecked Sendable {
     private func startMonitorsLocked() {
         let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
         hasSeenInitialPath = false
+        lastWifiPathAssociated = nil
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             let wifiIfaces = Set(path.availableInterfaces.filter { $0.type == .wifi }.map(\.name))
             let targetIfaces = wifiIfaces.isEmpty ? Set(["en0"]) : wifiIfaces
+            self.knownWiFiInterfaces = targetIfaces
             let currentAddresses = Self.wifiIPv4Addresses(interfaceNames: targetIfaces)
             let currentIPv6 = Self.wifiIPv6Addresses(interfaceNames: targetIfaces)
             let ifaceSummary = path.availableInterfaces.map { "\($0.name)(\(Self.interfaceTypeName($0.type)))" }.joined(separator: ",")
+            let pathAssociated = (path.status == .satisfied && !wifiIfaces.isEmpty)
+            if self.lastWifiPathAssociated != pathAssociated {
+                self.lastWifiPathAssociated = pathAssociated
+                let ifaceDesc = targetIfaces.sorted().joined(separator: ",")
+                EcoSyncLogger.logPublic(
+                    "WiFi",
+                    "wifi_path_association interface=\(ifaceDesc) state=\(pathAssociated ? "associated" : "disassociated") pathStatus=\(path.status) ipv4Count=\(currentAddresses.count)"
+                )
+            }
             if !self.hasSeenInitialPath {
                 self.hasSeenInitialPath = true
                 self.hasInitializedBaseline = true
@@ -550,6 +568,8 @@ final class EcoSyncServer: @unchecked Sendable {
         monitor.start(queue: queue)
         self.pathMonitor = monitor
 
+        startDynamicStoreLinkWatcherLocked()
+
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
@@ -583,6 +603,15 @@ final class EcoSyncServer: @unchecked Sendable {
         isConstrained: Bool = false,
         ipv6OnlyChanged: Bool = false
     ) {
+        let pathAssociated = pathSatisfied && !currentAddresses.isEmpty
+        if lastWifiPathAssociated != pathAssociated {
+            lastWifiPathAssociated = pathAssociated
+            let ifaceDesc = knownWiFiInterfaces.sorted().joined(separator: ",")
+            EcoSyncLogger.logPublic(
+                "WiFi",
+                "wifi_path_association interface=\(ifaceDesc) state=\(pathAssociated ? "associated" : "disassociated") pathStatus=\(pathStatusDesc) ipv4Count=\(currentAddresses.count)"
+            )
+        }
         if !hasInitializedBaseline {
             hasInitializedBaseline = true
             if !previousAddresses.isEmpty {
@@ -704,9 +733,74 @@ final class EcoSyncServer: @unchecked Sendable {
         return result
     }
 
+    private func startDynamicStoreLinkWatcherLocked() {
+        let watcher = DynamicStoreLinkWatcher { [weak self] changedKeys in
+            self?.handleDynamicStoreLinkChangeLocked(changedKeys: changedKeys)
+        }
+        var context = SCDynamicStoreContext(
+            version: 0,
+            info: Unmanaged.passUnretained(watcher).toOpaque(),
+            retain: { ptr in
+                _ = Unmanaged<DynamicStoreLinkWatcher>.fromOpaque(ptr).retain()
+                return ptr
+            },
+            release: { ptr in
+                Unmanaged<DynamicStoreLinkWatcher>.fromOpaque(ptr).release()
+            },
+            copyDescription: nil
+        )
+        guard let store = SCDynamicStoreCreate(
+            kCFAllocatorDefault,
+            "com.ecosync.mac.wifilink" as CFString,
+            { _, changedKeys, info in
+                guard let info else { return }
+                let watcher = Unmanaged<DynamicStoreLinkWatcher>.fromOpaque(info).takeUnretainedValue()
+                let keys = (changedKeys as? [String]) ?? []
+                watcher.onChange(keys)
+            },
+            &context
+        ) else {
+            EcoSyncLogger.logPublic("WiFi", "SCDynamicStore unavailable; using NWPathMonitor for link state")
+            return
+        }
+
+        let patterns = ["State:/Network/Interface/.*/Link"] as CFArray
+        SCDynamicStoreSetNotificationKeys(store, nil, patterns)
+        SCDynamicStoreSetDispatchQueue(store, queue)
+        self.dynamicLinkStore = store
+        self.dynamicLinkWatcher = watcher
+
+        let initialKeys = knownWiFiInterfaces.map { "State:/Network/Interface/\($0)/Link" }
+        handleDynamicStoreLinkChangeLocked(changedKeys: initialKeys)
+    }
+
+    private func handleDynamicStoreLinkChangeLocked(changedKeys: [String]) {
+        guard let store = dynamicLinkStore else { return }
+        for key in changedKeys {
+            let parts = key.split(separator: "/")
+            guard parts.count >= 5, parts[2] == "Interface", parts[4] == "Link" else { continue }
+            let iface = String(parts[3])
+            guard knownWiFiInterfaces.contains(iface) else { continue }
+            guard let dict = SCDynamicStoreCopyValue(store, key as CFString) as? [String: Any],
+                  let active = dict["Active"] as? Bool else { continue }
+            if lastWifiLinkAssociated != active {
+                lastWifiLinkAssociated = active
+                EcoSyncLogger.logPublic(
+                    "WiFi",
+                    "wifi_link interface=\(iface) state=\(active ? "associated" : "disassociated")"
+                )
+            }
+        }
+    }
+
     private func stopMonitorsLocked() {
         pathMonitor?.cancel()
         pathMonitor = nil
+        if let store = dynamicLinkStore {
+            SCDynamicStoreSetDispatchQueue(store, nil)
+            dynamicLinkStore = nil
+        }
+        dynamicLinkWatcher = nil
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
@@ -729,18 +823,25 @@ final class EcoSyncServer: @unchecked Sendable {
     private func handleNewConnection(_ conn: NWConnection) {
         let unauthCount = activeConnections.values.filter { !$0.isAuthenticated }.count
         if unauthCount >= config.maxUnauthenticatedConnections {
-            EcoSyncLogger.log("Server", "Rejecting inbound connection: unauthenticated cap (\(config.maxUnauthenticatedConnections)) reached")
+            EcoSyncLogger.logPublic(
+                "Server",
+                "session_rejected reason=unauthenticated_cap cap=\(config.maxUnauthenticatedConnections) activeCount=\(activeConnections.count)"
+            )
             conn.cancel()
             return
         }
 
+        nextSessionSeq += 1
+        let sessionTag = "S\(nextSessionSeq)"
+        EcoSyncLogger.logPublic("Server", "session_open id=\(sessionTag) activeCount=\(activeConnections.count + 1)")
         if config.logInboundDetails {
-            EcoSyncLogger.log("LAN", "Inbound connection from remote endpoint: \(conn.endpoint)")
+            EcoSyncLogger.log("LAN", "Inbound connection \(sessionTag) from remote endpoint: \(conn.endpoint)")
         } else {
-            EcoSyncLogger.log("Server", "Inbound connection from \(conn.endpoint)")
+            EcoSyncLogger.log("Server", "Inbound connection \(sessionTag) from \(conn.endpoint)")
         }
 
         let session = ClientSession(
+            sessionTag: sessionTag,
             connection: conn,
             queue: queue,
             pairingStore: pairingStore,
@@ -751,7 +852,7 @@ final class EcoSyncServer: @unchecked Sendable {
             logInboundDetails: config.logInboundDetails,
             onAuthenticated: { [weak self] deviceId, deviceName in
                 guard let self else { return }
-                for (otherId, otherSession) in self.activeConnections where otherSession.connection !== conn && otherSession.authenticatedDeviceId == deviceId {
+                for (_, otherSession) in self.activeConnections where otherSession.connection !== conn && otherSession.authenticatedDeviceId == deviceId {
                     otherSession.sendErrorAndClose(code: "SUPERSEDED", message: "Replaced by newer session")
                 }
                 self.onConnectionStateChange?(true, deviceName)
@@ -804,7 +905,16 @@ final class EcoSyncServer: @unchecked Sendable {
 
 // MARK: - ClientSession
 
+private final class DynamicStoreLinkWatcher {
+    let onChange: ([String]) -> Void
+
+    init(onChange: @escaping ([String]) -> Void) {
+        self.onChange = onChange
+    }
+}
+
 private final class ClientSession {
+    let sessionTag: String
     let connection: NWConnection
     let identifier: ObjectIdentifier
     private let queue: DispatchQueue
@@ -834,8 +944,10 @@ private final class ClientSession {
     private(set) var authenticatedDeviceId: String?
     private var hasReceivedHello = false
     private var isClosed = false
+    private var pendingCloseReason: String?
 
     init(
+        sessionTag: String,
         connection: NWConnection,
         queue: DispatchQueue,
         pairingStore: PairingStore,
@@ -858,6 +970,7 @@ private final class ClientSession {
         onLaunchAppResult: @escaping (LaunchAppResultPayload) -> Void,
         onClosed: @escaping (ObjectIdentifier, Bool) -> Void
     ) {
+        self.sessionTag = sessionTag
         self.connection = connection
         self.identifier = ObjectIdentifier(connection)
         self.queue = queue
@@ -897,14 +1010,15 @@ private final class ClientSession {
             }
             switch state {
             case .ready:
+                EcoSyncLogger.logPublic("Server", "session_ready id=\(self.sessionTag)")
                 self.startHelloTimer()
                 self.resetIdleTimer()
                 self.receiveLoop()
             case .failed(let err):
                 EcoSyncLogger.log("Server", "Connection failed endpoint=\(self.connection.endpoint) error=\(err)")
-                self.close()
+                self.close(reason: "nw_failed(\(err))")
             case .cancelled:
-                self.close()
+                self.close(reason: "nw_cancelled")
             default:
                 break
             }
@@ -913,21 +1027,30 @@ private final class ClientSession {
     }
 
     func sendUnpairAndClose(reason: String) {
+        pendingCloseReason = "unpair:\(reason)"
         let env = Envelope(type: .unpair, payload: UnpairPayload(reason: reason))
         sendEnvelope(env) { [weak self] in
-            self?.close()
+            self?.close(reason: "unpair:\(reason)")
         }
     }
 
-    func close() {
+    func close(reason: String = "unspecified") {
         guard !isClosed else { return }
         isClosed = true
+        let finalReason: String
+        if let pending = pendingCloseReason,
+           reason == "nw_cancelled" || reason.hasPrefix("receive_error(") || reason == "unspecified" {
+            finalReason = pending
+        } else {
+            finalReason = reason
+        }
         helloTimer?.cancel()
         helloTimer = nil
         idleTimer?.cancel()
         idleTimer = nil
         let wasAuth = isAuthenticated
         isAuthenticated = false
+        EcoSyncLogger.logPublic("Server", "session_close id=\(sessionTag) reason=\(finalReason) wasAuth=\(wasAuth)")
         connection.cancel()
         onClosed(identifier, wasAuth)
     }
@@ -938,8 +1061,8 @@ private final class ClientSession {
         timer.schedule(deadline: .now() + helloTimeout)
         timer.setEventHandler { [weak self] in
             guard let self, !self.isClosed, !self.isAuthenticated else { return }
-            EcoSyncLogger.log("Server", "Closing unauthenticated connection after \(self.helloTimeout)s hello timeout endpoint=\(self.connection.endpoint)")
-            self.close()
+            EcoSyncLogger.logPublic("Server", "timeout_hello id=\(self.sessionTag) after=\(Int(self.helloTimeout))s")
+            self.close(reason: "hello_timeout")
         }
         timer.resume()
         helloTimer = timer
@@ -951,8 +1074,11 @@ private final class ClientSession {
         timer.schedule(deadline: .now() + idleTimeout)
         timer.setEventHandler { [weak self] in
             guard let self, !self.isClosed else { return }
-            EcoSyncLogger.log("Server", "Closing idle connection after \(self.idleTimeout)s endpoint=\(self.connection.endpoint)")
-            self.close()
+            EcoSyncLogger.logPublic(
+                "Server",
+                "timeout_heartbeat_idle id=\(self.sessionTag) idleSeconds=\(Int(self.idleTimeout))s wasAuth=\(self.isAuthenticated)"
+            )
+            self.close(reason: "heartbeat_idle_timeout")
         }
         timer.resume()
         idleTimer = timer
@@ -963,7 +1089,7 @@ private final class ClientSession {
             guard let self, !self.isClosed else { return }
             if let error {
                 EcoSyncLogger.log("Server", "Receive error endpoint=\(self.connection.endpoint) error=\(error)")
-                self.close()
+                self.close(reason: "receive_error(\(error))")
                 return
             }
             if let data, !data.isEmpty {
@@ -1046,7 +1172,7 @@ private final class ClientSession {
             }
             EcoSyncLogger.log("Server", "Peer requested unpair")
             pairingStore.unpair(source: "peer_unpair_message")
-            close()
+            close(reason: "peer_unpair")
 
         case .clipSet:
             guard isAuthenticated else {
@@ -1202,6 +1328,10 @@ private final class ClientSession {
                 )
             )
             sendEnvelope(ok)
+            EcoSyncLogger.logPublic(
+                "Server",
+                "session_authenticated id=\(sessionTag) kind=initial deviceIdPrefix=\(String(payload.deviceId.prefix(8)))"
+            )
             onAuthenticated(payload.deviceId, record.deviceName)
 
         case .reconnected(let record):
@@ -1220,6 +1350,10 @@ private final class ClientSession {
                 )
             )
             sendEnvelope(ok)
+            EcoSyncLogger.logPublic(
+                "Server",
+                "session_authenticated id=\(sessionTag) kind=reconnect deviceIdPrefix=\(String(payload.deviceId.prefix(8)))"
+            )
             onAuthenticated(payload.deviceId, record.deviceName)
 
         case .rejected(let code, let message):
@@ -1229,13 +1363,17 @@ private final class ClientSession {
 
     func sendErrorAndClose(code: String, message: String) {
         guard !isClosed else { return }
+        pendingCloseReason = "send_error_and_close:\(code)"
         sendError(code: code, message: message, fatal: true)
         queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.close()
+            self?.close(reason: "send_error_and_close:\(code)")
         }
     }
 
     private func sendError(code: String, message: String, fatal: Bool) {
+        if fatal && pendingCloseReason == nil {
+            pendingCloseReason = "fatal_error:\(code)"
+        }
         let logMessage = EcoSyncServer.sendErrorLogMessage(
             code: code,
             message: message,
@@ -1246,7 +1384,7 @@ private final class ClientSession {
         let env = Envelope(type: .error, payload: ErrorPayload(code: code, message: message, fatal: fatal))
         sendEnvelope(env) { [weak self] in
             if fatal {
-                self?.close()
+                self?.close(reason: "fatal_error:\(code)")
             }
         }
     }
@@ -1262,7 +1400,7 @@ private final class ClientSession {
         connection.send(content: data, contentContext: ctx, isComplete: true, completion: .contentProcessed { [weak self] err in
             if let err {
                 EcoSyncLogger.log("Server", "Send error: \(err)")
-                self?.close()
+                self?.close(reason: "send_error(\(err))")
             }
             completion?()
         })

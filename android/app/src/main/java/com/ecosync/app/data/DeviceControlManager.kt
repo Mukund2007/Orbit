@@ -56,7 +56,7 @@ class DeviceControlManager(private val appContext: Context) {
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val muted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
-        val (batteryPercent, isCharging) = readBatteryInfo()
+        val (batteryPercent, isCharging) = readBatterySnapshot()
         return DeviceStatePayload(
             volume = DeviceControlMapper.volumeIndexToNormalized(curVol, maxVol),
             muted = muted,
@@ -67,7 +67,7 @@ class DeviceControlManager(private val appContext: Context) {
         )
     }
 
-    private fun readBatteryInfo(): Pair<Int?, Boolean?> {
+    fun readBatterySnapshot(): Pair<Int?, Boolean?> {
         val sticky = try {
             appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         } catch (_: Exception) {

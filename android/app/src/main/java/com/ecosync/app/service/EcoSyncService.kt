@@ -1,6 +1,7 @@
 package com.ecosync.app.service
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -37,6 +38,9 @@ import com.ecosync.app.data.KeystoreCredentialStore
 import com.ecosync.app.network.ConnectSingleFlightGuard
 import com.ecosync.app.data.PairedMacCredentials
 import com.ecosync.app.diagnostics.DiagnosticsLog
+import com.ecosync.app.diagnostics.HeartbeatSummaryTracker
+import com.ecosync.app.diagnostics.HotspotDetector
+import com.ecosync.app.diagnostics.ProcessExitFormatter
 import com.ecosync.app.diagnostics.SocketFailureClassifier
 import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
@@ -153,6 +157,7 @@ class EcoSyncService : Service() {
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val heartbeat = HeartbeatTracker(pingIntervalMs = 15_000L, pongTimeoutMs = 10_000L)
+    private val heartbeatSummary = HeartbeatSummaryTracker(windowDurationMs = 60_000L)
 
     @Volatile
     private var activeSocket: WebSocket? = null
@@ -160,6 +165,7 @@ class EcoSyncService : Service() {
     private var pingFuture: ScheduledFuture<*>? = null
     private var pongTimeoutFuture: ScheduledFuture<*>? = null
     private var reconnectFuture: ScheduledFuture<*>? = null
+    private var statusLogFuture: ScheduledFuture<*>? = null
 
     @Volatile
     private var activeWifiNetwork: Network? = null
@@ -256,10 +262,11 @@ class EcoSyncService : Service() {
         telephonyManager = applicationContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
 
         createNotificationChannel()
-        logServiceStartupDiagnostics()
+        logServiceStartupDiagnostics("onCreate")
         registerWifiCallback()
         registerCallStateCallbackIfPermitted()
         registerAudioStateReceiver()
+        startPeriodicStatusLogging()
 
         val saved = store.loadPairedCredentials()
         if (saved != null) {
@@ -272,6 +279,7 @@ class EcoSyncService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        logServiceStartupDiagnostics("onStartCommand")
         startAsConnectedDeviceForeground("Waiting to connect")
         if (!hasLocalNetworkPermission()) {
             updateStatus(
@@ -292,6 +300,9 @@ class EcoSyncService : Service() {
 
     override fun onDestroy() {
         isStopping = true
+        statusLogFuture?.cancel(false)
+        statusLogFuture = null
+        heartbeatSummary.flush()?.let { DiagnosticsLog.record("Ping", it.formatMessage()) }
         cancelTimers()
         nsdDiscovery.stop()
         try {
@@ -378,6 +389,9 @@ class EcoSyncService : Service() {
 
     fun unpair() {
         DiagnosticsLog.record("Pair", "User requested unpair")
+        statusLogFuture?.cancel(false)
+        statusLogFuture = null
+        heartbeatSummary.flush()?.let { DiagnosticsLog.record("Ping", it.formatMessage()) }
         cancelTimers()
         connectGuard.reset()
         nsdDiscovery.stop()
@@ -803,7 +817,9 @@ class EcoSyncService : Service() {
                     pongTimeoutFuture?.cancel(false)
                     pongTimeoutFuture = null
                     if (latency != null) {
-                        DiagnosticsLog.record("Ping", "Pong seq=$seq latency=${latency}ms")
+                        heartbeatSummary.recordPong(seq, latency, now)?.let { summary ->
+                            DiagnosticsLog.record("Ping", summary.formatMessage())
+                        }
                         updateStatus(
                             phase = ConnectionPhase.CONNECTED,
                             detail = "Connected (${latency}ms)",
@@ -1048,6 +1064,9 @@ class EcoSyncService : Service() {
     ) {
         pingFuture?.cancel(false)
         pongTimeoutFuture?.cancel(false)
+        heartbeatSummary.flush()?.let { summary ->
+            DiagnosticsLog.record("Ping", summary.formatMessage())
+        }
         synchronized(socketLock) {
             activeSocket = null
         }
@@ -1357,11 +1376,50 @@ class EcoSyncService : Service() {
             .build()
     }
 
-    private fun logServiceStartupDiagnostics() {
+    private fun detectHotspotActive(): Boolean {
+        val net = activeWifiNetwork ?: connectivityManager.activeNetwork
+        val ifaceName = net?.let {
+            runCatching { connectivityManager.getLinkProperties(it)?.interfaceName }.getOrNull()
+        }
+        return HotspotDetector.detectActiveHotspot(activeWifiInterfaceName = ifaceName)
+    }
+
+    private fun startPeriodicStatusLogging() {
+        statusLogFuture?.cancel(false)
+        statusLogFuture = scheduler.scheduleWithFixedDelay(
+            {
+                if (isStopping) return@scheduleWithFixedDelay
+                logPeriodicStatusSnapshot()
+            },
+            300_000L,
+            300_000L,
+            TimeUnit.MILLISECONDS,
+        )
+    }
+
+    private fun logPeriodicStatusSnapshot() {
+        val snap = _status.value
+        val connected = snap.phase == ConnectionPhase.CONNECTED
+        val lastPongMs = snap.lastHeartbeatMs
+        val secSincePong = if (lastPongMs != null) {
+            ((System.currentTimeMillis() - lastPongMs) / 1000L).coerceAtLeast(0L).toString()
+        } else {
+            "never"
+        }
+        val (battPct, isCharging) = deviceControlManager.readBatterySnapshot()
+        val hotspotActive = detectHotspotActive()
+        DiagnosticsLog.record(
+            "Status",
+            "5m check: connected=$connected lastPongAgeSec=$secSincePong batteryPct=${battPct ?: -1} charging=${isCharging ?: false} hotspot=$hotspotActive",
+        )
+    }
+
+    private fun logServiceStartupDiagnostics(trigger: String = "onCreate") {
         val startedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
             .format(java.util.Date())
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         val ignoringBattery = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        val powerSave = pm?.isPowerSaveMode == true
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
         val bucketName = when (val bucket = usm?.appStandbyBucket) {
             UsageStatsManager.STANDBY_BUCKET_ACTIVE -> "ACTIVE"
@@ -1372,9 +1430,30 @@ class EcoSyncService : Service() {
             null -> "UNKNOWN"
             else -> "BUCKET_$bucket"
         }
+        val (battPct, isCharging) = deviceControlManager.readBatterySnapshot()
+        val hotspotActive = detectHotspotActive()
+        val prevExitSummary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val reasons = am?.getHistoricalProcessExitReasons(packageName, 0, 3).orEmpty()
+                if (reasons.isEmpty()) {
+                    "none"
+                } else {
+                    val fmt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                    reasons.joinToString("; ") { info ->
+                        val rName = ProcessExitFormatter.reasonName(info.reason)
+                        val t = fmt.format(java.util.Date(info.timestamp))
+                        val desc = info.description?.replace('\n', ' ')?.take(80) ?: "none"
+                        "$rName(${info.reason},status=${info.status},imp=${info.importance},at=$t,desc=$desc)"
+                    }
+                }
+            }.getOrElse { "err:${it.javaClass.simpleName}" }
+        } else {
+            "api<30"
+        }
         DiagnosticsLog.record(
             "Service",
-            "Started at $startedAt | build=${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA}) | batteryExempt=$ignoringBattery | standbyBucket=$bucketName",
+            "Started ($trigger) at $startedAt | build=${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA}) | batteryPct=${battPct ?: -1} | charging=${isCharging ?: false} | powerSave=$powerSave | batteryExempt=$ignoringBattery | standbyBucket=$bucketName | hotspot=$hotspotActive | prevExit=[$prevExitSummary]",
         )
     }
 

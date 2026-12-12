@@ -4,6 +4,9 @@ import com.ecosync.app.data.ClipboardSyncHelper
 import com.ecosync.app.data.DeviceControlMapper
 import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.diagnostics.DiagnosticsRingBuffer
+import com.ecosync.app.diagnostics.HeartbeatSummaryTracker
+import com.ecosync.app.diagnostics.HotspotDetector
+import com.ecosync.app.diagnostics.ProcessExitFormatter
 import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.ConnectSingleFlightGuard
@@ -1322,6 +1325,58 @@ class EcoSyncSpikeTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun heartbeatSummaryTrackerCompactionPriorityHotspotAndExitReasonHelpersWork() {
+        val tracker = HeartbeatSummaryTracker(windowDurationMs = 60_000L)
+        assertEquals(null, tracker.recordPong(seq = 1, latencyMs = 20L, nowMs = 1_000L))
+        assertEquals(null, tracker.recordPong(seq = 2, latencyMs = 8L, nowMs = 16_000L))
+        assertEquals(null, tracker.recordPong(seq = 3, latencyMs = 42L, nowMs = 31_000L))
+
+        val rolled = tracker.recordPong(seq = 4, latencyMs = 12L, nowMs = 62_000L)
+        assertTrue(rolled != null)
+        assertEquals(3, rolled!!.count)
+        assertEquals(1, rolled.firstSeq)
+        assertEquals(3, rolled.lastSeq)
+        assertEquals(8L, rolled.minLatencyMs)
+        assertEquals(42L, rolled.maxLatencyMs)
+        assertEquals("Heartbeat summary: pongs=3 seq=1..3 minLatency=8ms maxLatency=42ms", rolled.formatMessage())
+
+        val flushed = tracker.flush()
+        assertTrue(flushed != null)
+        assertEquals(1, flushed!!.count)
+        assertEquals(4, flushed.firstSeq)
+        assertEquals(null, tracker.flush())
+
+        // State-change events must survive compaction when > 500 Ping/Clip events occur
+        val tempDir = java.nio.file.Files.createTempDirectory("ecosync_state_keep_").toFile()
+        try {
+            val diagFile = java.io.File(tempDir, "ecosync_diagnostics.log")
+            val buf = DiagnosticsRingBuffer(maxEvents = 500, maxPersistedLines = 500, compactKeepLines = 450)
+            buf.attachFile(diagFile)
+            buf.add("Service", "Started (onCreate) batteryPct=90", nowMs = 1_700_000_000_000L)
+            buf.add("Net", "Wi-Fi lost net=974068305933", nowMs = 1_700_000_001_000L)
+            buf.add("Pair", "Reconnect pair_ok from Mac", nowMs = 1_700_000_002_000L)
+            for (i in 1..600) {
+                buf.add("Clip", "Sent clipboard #$i", nowMs = 1_700_000_010_000L + i)
+            }
+            val lines = diagFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
+            assertTrue(lines.size <= 500)
+            assertTrue(lines.any { it.contains("[Service] Started (onCreate)") })
+            assertTrue(lines.any { it.contains("[Net] Wi-Fi lost") })
+            assertTrue(lines.any { it.contains("[Pair] Reconnect pair_ok") })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        // HotspotDetector & ProcessExitFormatter
+        assertTrue(HotspotDetector.detectActiveHotspot(activeWifiInterfaceName = "ap_br_swlan0"))
+        assertTrue(HotspotDetector.detectActiveHotspot(upInterfaceNames = listOf("rmnet0", "swlan0")))
+        assertFalse(HotspotDetector.detectActiveHotspot(activeWifiInterfaceName = "wlan0", upInterfaceNames = listOf("wlan0", "rmnet_data0")))
+        assertEquals("LOW_MEMORY", ProcessExitFormatter.reasonName(3))
+        assertEquals("FREEZER", ProcessExitFormatter.reasonName(14))
+        assertEquals("PACKAGE_UPDATED", ProcessExitFormatter.reasonName(16))
     }
 }
 

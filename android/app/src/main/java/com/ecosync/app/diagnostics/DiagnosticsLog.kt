@@ -71,7 +71,7 @@ class DiagnosticsRingBuffer(
         }
 
         val retainedDiskLines = if (loadedLines.size > maxPersistedLines) {
-            val trimmed = compactLinesPreservingAudit(loadedLines, compactKeepLines.coerceAtMost(maxPersistedLines))
+            val trimmed = compactLinesPreservingPriority(loadedLines, compactKeepLines.coerceAtMost(maxPersistedLines))
             rewritePersistedFileLocked(file, trimmed)
             trimmed
         } else {
@@ -165,21 +165,34 @@ class DiagnosticsRingBuffer(
             persistedLineCount += 1
             if (persistedLineCount > maxPersistedLines) {
                 val allLines = file.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
-                val lines = compactLinesPreservingAudit(allLines, compactKeepLines.coerceAtMost(maxPersistedLines))
+                val lines = compactLinesPreservingPriority(allLines, compactKeepLines.coerceAtMost(maxPersistedLines))
                 rewritePersistedFileLocked(file, lines)
                 persistedLineCount = lines.size
             }
         }
     }
 
-    private fun compactLinesPreservingAudit(lines: List<String>, targetCount: Int): List<String> {
+    private fun compactLinesPreservingPriority(lines: List<String>, targetCount: Int): List<String> {
         if (lines.size <= targetCount) return lines
+
+        // Tier 1: credential-clear audit lines
         val auditIndices = lines.indices.filter { isCredentialClearAuditLine(lines[it]) }
-        val maxAuditKeep = minOf(auditIndices.size, (targetCount / 2).coerceAtLeast(1), 50)
+        val maxAuditKeep = minOf(auditIndices.size, (targetCount / 3).coerceAtLeast(1), 50)
         val keptAuditIndexSet = auditIndices.takeLast(maxAuditKeep).toSet()
-        val remainingBudget = (targetCount - keptAuditIndexSet.size).coerceAtLeast(0)
-        val regularIndices = lines.indices.filter { it !in keptAuditIndexSet }.takeLast(remainingBudget).toSet()
-        val keptIndices = (keptAuditIndexSet + regularIndices).sorted()
+
+        // Tier 2: state-change & lifecycle events must not be evicted by high-volume pongs/notifications
+        val budgetAfterAudit = (targetCount - keptAuditIndexSet.size).coerceAtLeast(0)
+        val stateIndices = lines.indices.filter { it !in keptAuditIndexSet && isStateChangeLine(lines[it]) }
+        val keptStateIndexSet = stateIndices.takeLast(budgetAfterAudit).toSet()
+
+        // Tier 3: newest remaining lines (e.g. heartbeat summaries) fill leftover slots
+        val budgetAfterState = (budgetAfterAudit - keptStateIndexSet.size).coerceAtLeast(0)
+        val otherIndices = lines.indices
+            .filter { it !in keptAuditIndexSet && it !in keptStateIndexSet }
+            .takeLast(budgetAfterState)
+            .toSet()
+
+        val keptIndices = (keptAuditIndexSet + keptStateIndexSet + otherIndices).sorted()
         return keptIndices.map { lines[it] }
     }
 
@@ -192,9 +205,18 @@ class DiagnosticsRingBuffer(
 
     companion object {
         private const val CREDENTIAL_CLEAR_PREFIX = "Cleared paired credentials "
+        private val STATE_CHANGE_CATEGORIES = setOf(
+            "Service", "Net", "Conn", "WS", "TLS", "NSD", "Pair", "Backoff", "Proto", "Perm", "Status", "Call",
+        )
+        private val LINE_CATEGORY_REGEX = Regex("""^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] \[([^\]]+)\] """)
 
         fun isCredentialClearAuditLine(line: String): Boolean =
             line.contains("] [Pair] $CREDENTIAL_CLEAR_PREFIX")
+
+        fun isStateChangeLine(line: String): Boolean {
+            val cat = LINE_CATEGORY_REGEX.find(line)?.groupValues?.getOrNull(1) ?: return false
+            return cat in STATE_CHANGE_CATEGORIES
+        }
     }
 }
 
@@ -301,5 +323,120 @@ object SocketFailureClassifier {
             depth += 1
         }
         return if (sawConnectException) "network_not_ready" else "other(${t.javaClass.simpleName})"
+    }
+}
+
+data class HeartbeatWindowSummary(
+    val count: Int,
+    val firstSeq: Int,
+    val lastSeq: Int,
+    val minLatencyMs: Long,
+    val maxLatencyMs: Long,
+    val windowStartMs: Long,
+    val windowEndMs: Long,
+) {
+    fun formatMessage(): String =
+        "Heartbeat summary: pongs=$count seq=$firstSeq..$lastSeq minLatency=${minLatencyMs}ms maxLatency=${maxLatencyMs}ms"
+}
+
+class HeartbeatSummaryTracker(private val windowDurationMs: Long = 60_000L) {
+    private var count = 0
+    private var firstSeq = 0
+    private var lastSeq = 0
+    private var minLatencyMs = Long.MAX_VALUE
+    private var maxLatencyMs = Long.MIN_VALUE
+    private var windowStartMs = 0L
+    private var windowEndMs = 0L
+
+    @Synchronized
+    fun recordPong(seq: Int, latencyMs: Long, nowMs: Long): HeartbeatWindowSummary? {
+        var completed: HeartbeatWindowSummary? = null
+        if (count > 0 && nowMs - windowStartMs >= windowDurationMs) {
+            completed = snapshotAndResetLocked()
+        }
+        if (count == 0) {
+            windowStartMs = nowMs
+            firstSeq = seq
+        }
+        count += 1
+        lastSeq = seq
+        if (latencyMs < minLatencyMs) minLatencyMs = latencyMs
+        if (latencyMs > maxLatencyMs) maxLatencyMs = latencyMs
+        windowEndMs = nowMs
+        return completed
+    }
+
+    @Synchronized
+    fun flush(): HeartbeatWindowSummary? {
+        if (count == 0) return null
+        return snapshotAndResetLocked()
+    }
+
+    private fun snapshotAndResetLocked(): HeartbeatWindowSummary {
+        val summary = HeartbeatWindowSummary(
+            count = count,
+            firstSeq = firstSeq,
+            lastSeq = lastSeq,
+            minLatencyMs = minLatencyMs,
+            maxLatencyMs = maxLatencyMs,
+            windowStartMs = windowStartMs,
+            windowEndMs = windowEndMs,
+        )
+        count = 0
+        firstSeq = 0
+        lastSeq = 0
+        minLatencyMs = Long.MAX_VALUE
+        maxLatencyMs = Long.MIN_VALUE
+        windowStartMs = 0L
+        windowEndMs = 0L
+        return summary
+    }
+}
+
+object HotspotDetector {
+    fun isHotspotInterfaceName(name: String): Boolean {
+        val lower = name.lowercase(Locale.US)
+        return lower.startsWith("ap_br_") ||
+            lower.startsWith("swlan") ||
+            lower.startsWith("softap") ||
+            Regex("^ap\\d+$").matches(lower)
+    }
+
+    fun detectActiveHotspot(
+        activeWifiInterfaceName: String? = null,
+        upInterfaceNames: List<String>? = null,
+    ): Boolean {
+        if (activeWifiInterfaceName != null && isHotspotInterfaceName(activeWifiInterfaceName)) {
+            return true
+        }
+        val names = upInterfaceNames ?: runCatching {
+            java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+                ?.filter { !it.isLoopback && it.isUp && it.inetAddresses.asSequence().any { addr -> addr is java.net.Inet4Address } }
+                ?.map { it.name }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        return names.any { isHotspotInterfaceName(it) }
+    }
+}
+
+object ProcessExitFormatter {
+    fun reasonName(reason: Int): String = when (reason) {
+        1 -> "EXIT_SELF"
+        2 -> "SIGNALED"
+        3 -> "LOW_MEMORY"
+        4 -> "CRASH"
+        5 -> "CRASH_NATIVE"
+        6 -> "ANR"
+        7 -> "INITIALIZATION_FAILURE"
+        8 -> "PERMISSION_CHANGE"
+        9 -> "EXCESSIVE_RESOURCE_USAGE"
+        10 -> "USER_REQUESTED"
+        11 -> "USER_STOPPED"
+        12 -> "DEPENDENCY_DIED"
+        13 -> "OTHER"
+        14 -> "FREEZER"
+        15 -> "PACKAGE_STATE_CHANGE"
+        16 -> "PACKAGE_UPDATED"
+        else -> "UNKNOWN"
     }
 }
