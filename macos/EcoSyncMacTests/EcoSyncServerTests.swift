@@ -1171,6 +1171,19 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertEqual(presenter.posted.last?.text, "Secret message body")
         XCTAssertEqual(bridge.history.first?.body, "Secret message body")
     }
+
+    func testSharedLinkValidatorAllowsOnlyHttpAndHttps() {
+        XCTAssertEqual(SharedLinkValidator.validatedHttpUrl(from: "https://example.com/path?a=1")?.absoluteString, "https://example.com/path?a=1")
+        XCTAssertEqual(SharedLinkValidator.validatedHttpUrl(from: "  http://192.168.1.5:8080  ")?.absoluteString, "http://192.168.1.5:8080")
+        XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "file:///etc/passwd"))
+        XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "javascript:alert(1)"))
+        XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "smb://server/share"))
+        XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "data:text/html,<script>alert(1)</script>"))
+        XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "mailto:user@example.com"))
+        XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "tel:+1234567890"))
+        XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "https://example.com extra text"))
+        XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "https://"))
+    }
 }
 
 // MARK: - Test Loopback Client

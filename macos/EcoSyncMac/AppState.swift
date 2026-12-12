@@ -289,9 +289,13 @@ final class AppState {
             clip.onLocalClipboardChanged = { [weak srv] payload in
                 srv?.sendClip(payload)
             }
-            srv.onClipReceived = { [weak clip] payload in
+            srv.onClipReceived = { [weak self, weak clip] payload in
                 Task { @MainActor in
-                    _ = clip?.applyRemoteClipboard(payload)
+                    let applied = clip?.applyRemoteClipboard(payload) ?? false
+                    if applied, let self, self.autoOpenSharedLinks,
+                       let url = SharedLinkValidator.validatedHttpUrl(from: payload.text) {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
             }
             srv.onNotifPost = { [weak self, weak notifBridge] payload in

@@ -96,3 +96,18 @@ final class ClipboardMonitor {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }
+
+enum SharedLinkValidator {
+    static func validatedHttpUrl(from text: String) -> URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = components.host, !host.isEmpty else {
+            return nil
+        }
+        return components.url
+    }
+}
