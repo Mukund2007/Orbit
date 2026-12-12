@@ -132,7 +132,7 @@ final class EcoSyncServer: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             self.restartCount += 1
-            EcoSyncLogger.log("Server", "Restarting listener (count=\(self.restartCount))")
+            EcoSyncLogger.log("Server", "Restarting listener (count=\(self.restartCount), previousPort=\(self.boundPort))")
             self.stopListenerLocked()
             do {
                 try self.startListenerLocked(usePreferredPort: true, readySem: nil, onResult: nil)
@@ -289,11 +289,11 @@ final class EcoSyncServer: @unchecked Sendable {
             case .ready:
                 let port = newListener.port?.rawValue ?? 0
                 self.boundPort = port
-                EcoSyncLogger.log("Server", "NWListener ready on *:\(port) (TLS 1.3 + WebSocket)")
+                EcoSyncLogger.log("Server", "NWListener ready on *:\(port) (restartCount=\(self.restartCount), TLS 1.3 + WebSocket)")
                 self.onBoundPortChange?(port)
                 onResult?(nil)
             case .failed(let err):
-                EcoSyncLogger.log("Server", "NWListener failed: \(err)")
+                EcoSyncLogger.log("Server", "NWListener failed (restartCount=\(self.restartCount), port=\(self.boundPort)): \(err)")
                 if let onResult {
                     onResult(err)
                 } else if usePreferredPort {
