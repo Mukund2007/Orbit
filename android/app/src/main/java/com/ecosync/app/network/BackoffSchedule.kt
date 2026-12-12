@@ -49,3 +49,50 @@ object NsdPolicy {
             PERIODIC_WINDOW_MS
         }
 }
+
+sealed class ErrorRecoveryAction {
+    data object ClearCredentialsAndStop : ErrorRecoveryAction()
+    data class StopWithFatalMessage(val message: String) : ErrorRecoveryAction()
+    data class Reconnect(val fastDelayMs: Long? = null, val reason: String) : ErrorRecoveryAction()
+    data object IgnoreNonFatal : ErrorRecoveryAction()
+}
+
+object ErrorActionPolicy {
+    fun decide(code: String, fatal: Boolean, hasStoredSecret: Boolean): ErrorRecoveryAction {
+        return when (code.uppercase()) {
+            "UNAUTHORIZED" -> ErrorRecoveryAction.ClearCredentialsAndStop
+            "UNSUPPORTED_VERSION" -> ErrorRecoveryAction.StopWithFatalMessage(
+                "Protocol version mismatch. Update EcoSync on both devices.",
+            )
+            "SERVER_RESTART", "SUPERSEDED" -> ErrorRecoveryAction.Reconnect(
+                fastDelayMs = 300L,
+                reason = code.lowercase(),
+            )
+            "INVALID_TOKEN", "PAIRING_LOCKED", "RATE_LIMITED", "PAIRING_CLOSED" -> {
+                if (!hasStoredSecret) {
+                    ErrorRecoveryAction.StopWithFatalMessage("Pairing failed ($code). Scan QR again.")
+                } else {
+                    ErrorRecoveryAction.Reconnect(fastDelayMs = null, reason = code.lowercase())
+                }
+            }
+            "HELLO_TIMEOUT", "MESSAGE_TOO_LARGE", "BAD_ENVELOPE" -> {
+                if (!fatal) {
+                    ErrorRecoveryAction.IgnoreNonFatal
+                } else if (!hasStoredSecret) {
+                    ErrorRecoveryAction.StopWithFatalMessage("Connection rejected ($code).")
+                } else {
+                    ErrorRecoveryAction.Reconnect(fastDelayMs = null, reason = code.lowercase())
+                }
+            }
+            else -> {
+                if (!fatal) {
+                    ErrorRecoveryAction.IgnoreNonFatal
+                } else if (!hasStoredSecret) {
+                    ErrorRecoveryAction.StopWithFatalMessage("Connection error ($code).")
+                } else {
+                    ErrorRecoveryAction.Reconnect(fastDelayMs = null, reason = code.lowercase())
+                }
+            }
+        }
+    }
+}

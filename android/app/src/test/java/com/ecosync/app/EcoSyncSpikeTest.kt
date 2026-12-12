@@ -837,6 +837,57 @@ class EcoSyncSpikeTest {
         assertEquals(com.ecosync.app.network.DiscoveredHost("10.78.254.141", 54321), delivered)
         assertTrue("Expected timer/discovery stopped on resolve", stopped)
     }
+
+    @Test
+    fun errorActionPolicyHandlesAllServerErrorCodesAndStaleSocketRule() {
+        // Fast reconnect (<= 1s) without unpairing
+        assertEquals(
+            com.ecosync.app.network.ErrorRecoveryAction.Reconnect(300L, "server_restart"),
+            com.ecosync.app.network.ErrorActionPolicy.decide("SERVER_RESTART", fatal = true, hasStoredSecret = true),
+        )
+        assertEquals(
+            com.ecosync.app.network.ErrorRecoveryAction.Reconnect(300L, "superseded"),
+            com.ecosync.app.network.ErrorActionPolicy.decide("SUPERSEDED", fatal = true, hasStoredSecret = true),
+        )
+
+        // Normal backoff when paired
+        assertEquals(
+            com.ecosync.app.network.ErrorRecoveryAction.Reconnect(null, "hello_timeout"),
+            com.ecosync.app.network.ErrorActionPolicy.decide("HELLO_TIMEOUT", fatal = true, hasStoredSecret = true),
+        )
+        assertEquals(
+            com.ecosync.app.network.ErrorRecoveryAction.Reconnect(null, "message_too_large"),
+            com.ecosync.app.network.ErrorActionPolicy.decide("MESSAGE_TOO_LARGE", fatal = true, hasStoredSecret = true),
+        )
+        assertEquals(
+            com.ecosync.app.network.ErrorRecoveryAction.IgnoreNonFatal,
+            com.ecosync.app.network.ErrorActionPolicy.decide("MESSAGE_TOO_LARGE", fatal = false, hasStoredSecret = true),
+        )
+
+        // Pairing errors stop when no stored secret, reconnect when already paired
+        assertTrue(
+            com.ecosync.app.network.ErrorActionPolicy.decide("INVALID_TOKEN", fatal = true, hasStoredSecret = false)
+                is com.ecosync.app.network.ErrorRecoveryAction.StopWithFatalMessage,
+        )
+        assertTrue(
+            com.ecosync.app.network.ErrorActionPolicy.decide("RATE_LIMITED", fatal = true, hasStoredSecret = false)
+                is com.ecosync.app.network.ErrorRecoveryAction.StopWithFatalMessage,
+        )
+        assertEquals(
+            com.ecosync.app.network.ErrorRecoveryAction.Reconnect(null, "rate_limited"),
+            com.ecosync.app.network.ErrorActionPolicy.decide("RATE_LIMITED", fatal = true, hasStoredSecret = true),
+        )
+
+        // Unrecoverable
+        assertTrue(
+            com.ecosync.app.network.ErrorActionPolicy.decide("UNSUPPORTED_VERSION", fatal = true, hasStoredSecret = true)
+                is com.ecosync.app.network.ErrorRecoveryAction.StopWithFatalMessage,
+        )
+        assertEquals(
+            com.ecosync.app.network.ErrorRecoveryAction.ClearCredentialsAndStop,
+            com.ecosync.app.network.ErrorActionPolicy.decide("UNAUTHORIZED", fatal = true, hasStoredSecret = true),
+        )
+    }
 }
 
 private class FakeX509Certificate(private val derBytes: ByteArray) : X509Certificate() {

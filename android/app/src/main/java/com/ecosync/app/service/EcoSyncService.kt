@@ -38,6 +38,8 @@ import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.diagnostics.SocketFailureClassifier
 import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
+import com.ecosync.app.network.ErrorActionPolicy
+import com.ecosync.app.network.ErrorRecoveryAction
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdDiscovery
 import com.ecosync.app.network.NsdPolicy
@@ -666,6 +668,7 @@ class EcoSyncService : Service() {
         fingerprint: String,
         androidId: String,
     ) {
+        if (activeSocket !== webSocket) return
         try {
             val header = EnvelopeHeader.parse(text)
             EcoSyncLogger.logEnvelope("RECV", header.type, header.id)
@@ -746,15 +749,45 @@ class EcoSyncService : Service() {
 
                 "error" -> {
                     val err = ErrorPayload.fromJson(header.payload)
-                    DiagnosticsLog.record("Proto", "Server error ${err.code}: ${err.message}")
-                    if (err.code == "UNAUTHORIZED") {
-                        store.clearPairedCredentials()
-                        cancelTimers()
-                        closeActiveSocket(1002, err.code)
-                        updateStatus(ConnectionPhase.ERROR, "Unauthorized: pairing revoked by Mac", null)
-                    } else if (err.fatal) {
-                        closeActiveSocket(1002, err.code)
-                        handleDisconnect("${err.code}: ${err.message}")
+                    DiagnosticsLog.record("Proto", "Server error ${err.code} (fatal=${err.fatal}): ${err.message}")
+                    val action = ErrorActionPolicy.decide(
+                        code = err.code,
+                        fatal = err.fatal,
+                        hasStoredSecret = store.loadPairedCredentials() != null,
+                    )
+                    when (action) {
+                        ErrorRecoveryAction.ClearCredentialsAndStop -> {
+                            store.clearPairedCredentials()
+                            cancelTimers()
+                            closeActiveSocket(1002, err.code)
+                            releaseWifiLock()
+                            updateStatus(ConnectionPhase.ERROR, "Unauthorized: pairing revoked by Mac", null)
+                        }
+
+                        is ErrorRecoveryAction.StopWithFatalMessage -> {
+                            cancelTimers()
+                            closeActiveSocket(1002, err.code)
+                            releaseWifiLock()
+                            updateStatus(
+                                ConnectionPhase.ERROR,
+                                action.message,
+                                store.loadPairedCredentials()?.macDeviceName,
+                            )
+                        }
+
+                        is ErrorRecoveryAction.Reconnect -> {
+                            cancelTimers()
+                            closeActiveSocket(1002, err.code)
+                            releaseWifiLock()
+                            scheduleReconnect(
+                                immediate = false,
+                                reason = "${action.reason}: ${err.message}",
+                                failureClass = "server_${action.reason}",
+                                overrideDelayMs = action.fastDelayMs,
+                            )
+                        }
+
+                        ErrorRecoveryAction.IgnoreNonFatal -> Unit
                     }
                 }
 
@@ -933,17 +966,26 @@ class EcoSyncService : Service() {
         scheduleReconnect(immediate = false, reason = reason, failureClass = failureClass)
     }
 
-    private fun scheduleReconnect(immediate: Boolean, reason: String, failureClass: String = "other") {
+    private fun scheduleReconnect(
+        immediate: Boolean,
+        reason: String,
+        failureClass: String = "other",
+        overrideDelayMs: Long? = null,
+    ) {
         if (isStopping) return
         reconnectFuture?.cancel(false)
-        val delayMs = if (immediate) 0L else {
-            backoffAttempt += 1
-            val msSinceAvail = if (lastNetworkAvailableMs > 0L) {
-                System.currentTimeMillis() - lastNetworkAvailableMs
-            } else {
-                Long.MAX_VALUE
+        val delayMs = when {
+            immediate -> 0L
+            overrideDelayMs != null -> overrideDelayMs
+            else -> {
+                backoffAttempt += 1
+                val msSinceAvail = if (lastNetworkAvailableMs > 0L) {
+                    System.currentTimeMillis() - lastNetworkAvailableMs
+                } else {
+                    Long.MAX_VALUE
+                }
+                BackoffSchedule.delayMsForFailure(backoffAttempt, failureClass, msSinceAvail)
             }
-            BackoffSchedule.delayMsForFailure(backoffAttempt, failureClass, msSinceAvail)
         }
         val creds = store.loadPairedCredentials() ?: return
         DiagnosticsLog.record("Backoff", "Reconnect in ${delayMs}ms (attempt=$backoffAttempt, reason=$reason)")
