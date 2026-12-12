@@ -143,6 +143,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiagnosticsLog.init(applicationContext)
         enableEdgeToEdge()
         setContent {
             EcoSyncTheme {
@@ -1164,7 +1165,7 @@ private fun DiagnosticsScreen() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "${events.size} of 200 events · ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})",
+                "${events.size} of ${DiagnosticsLog.buffer.capacity()} events · ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

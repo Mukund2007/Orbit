@@ -1,7 +1,10 @@
 package com.ecosync.app.diagnostics
 
+import android.content.Context
 import android.util.Log
 import com.ecosync.app.BuildConfig
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -16,19 +19,94 @@ data class DiagnosticEvent(
     fun formatLine(): String = "[$formattedTime] [$category] $message"
 }
 
-class DiagnosticsRingBuffer(private val maxEvents: Int = 200) {
+object DiagnosticsSanitizer {
+    private val keyValueSecretRegex = Regex(
+        pattern = """(?i)\b(deviceSecret|pairToken|certFingerprint|secretHash)"?\s*[:=]\s*"?[A-Za-z0-9_.:/+=-]+"?""",
+    )
+    private val longHexRegex = Regex("""\b[0-9a-fA-F]{32,}\b""")
+    private val lineLineRegex = Regex("""[\r\n\t]+""")
+    private const val MAX_MESSAGE_CHARS = 512
+
+    fun sanitize(raw: String): String {
+        var clean = raw.replace(lineLineRegex, " ").trim()
+        clean = keyValueSecretRegex.replace(clean) { match ->
+            "${match.groupValues[1]}=[REDACTED]"
+        }
+        clean = longHexRegex.replace(clean, "[REDACTED]")
+        if (clean.length > MAX_MESSAGE_CHARS) {
+            clean = clean.take(MAX_MESSAGE_CHARS)
+        }
+        return clean
+    }
+}
+
+class DiagnosticsRingBuffer(
+    private val maxEvents: Int = 200,
+    private val maxPersistedLines: Int = 500,
+    private val compactKeepLines: Int = 450,
+) {
     private val events = ArrayDeque<DiagnosticEvent>(maxEvents)
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val timeFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+    private val persistedDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    private val persistedLineRegex = Regex("""^\[(\d{4}-\d{2}-\d{2} (\d{2}:\d{2}:\d{2}\.\d{3}))\] \[([^\]]+)\] (.*)$""")
+
+    private var persistFile: File? = null
+    private var persistedLineCount: Int = 0
+
+    fun capacity(): Int = maxEvents
+
+    @Synchronized
+    fun attachFile(file: File) {
+        if (persistFile?.canonicalPath == file.canonicalPath) return
+        file.parentFile?.mkdirs()
+        persistFile = file
+
+        val loadedLines = if (file.exists()) {
+            runCatching {
+                file.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+
+        val retainedDiskLines = if (loadedLines.size > maxPersistedLines) {
+            val trimmed = loadedLines.takeLast(compactKeepLines.coerceAtMost(maxPersistedLines))
+            rewritePersistedFileLocked(file, trimmed)
+            trimmed
+        } else {
+            loadedLines
+        }
+
+        val preAttachEvents = events.toList()
+        events.clear()
+
+        for (line in retainedDiskLines) {
+            events.addLast(parsePersistedLine(line))
+        }
+        persistedLineCount = retainedDiskLines.size
+
+        for (ev in preAttachEvents) {
+            events.addLast(ev)
+            appendEventToFileLocked(ev)
+        }
+        while (events.size > maxEvents) {
+            events.removeFirst()
+        }
+        listeners.forEach { it() }
+    }
 
     @Synchronized
     fun add(category: String, message: String, nowMs: Long = System.currentTimeMillis()) {
+        val safeCategory = DiagnosticsSanitizer.sanitize(category).ifEmpty { "Log" }
+        val safeMessage = DiagnosticsSanitizer.sanitize(message)
         val formatted = synchronized(timeFormat) { timeFormat.format(Date(nowMs)) }
         if (events.size >= maxEvents) {
             events.removeFirst()
         }
-        val event = DiagnosticEvent(nowMs, formatted, category, message)
+        val event = DiagnosticEvent(nowMs, formatted, safeCategory, safeMessage)
         events.addLast(event)
+        appendEventToFileLocked(event)
         if (BuildConfig.DEBUG) {
             runCatching { Log.d("EcoSync/Diag", event.formatLine()) }
         }
@@ -41,6 +119,10 @@ class DiagnosticsRingBuffer(private val maxEvents: Int = 200) {
     @Synchronized
     fun clear() {
         events.clear()
+        persistFile?.let { file ->
+            runCatching { file.writeText("", Charsets.UTF_8) }
+        }
+        persistedLineCount = 0
         listeners.forEach { it() }
     }
 
@@ -51,13 +133,109 @@ class DiagnosticsRingBuffer(private val maxEvents: Int = 200) {
     fun removeListener(listener: () -> Unit) {
         listeners.remove(listener)
     }
+
+    private fun formatPersistedLine(event: DiagnosticEvent): String {
+        val fullDate = synchronized(persistedDateFormat) { persistedDateFormat.format(Date(event.timestampMs)) }
+        val safeCategory = DiagnosticsSanitizer.sanitize(event.category).ifEmpty { "Log" }
+        val safeMessage = DiagnosticsSanitizer.sanitize(event.message)
+        return "[$fullDate] [$safeCategory] $safeMessage"
+    }
+
+    private fun parsePersistedLine(line: String): DiagnosticEvent {
+        val safeLine = DiagnosticsSanitizer.sanitize(line)
+        val match = persistedLineRegex.matchEntire(safeLine)
+        if (match != null) {
+            val fullTs = match.groupValues[1]
+            val shortTs = match.groupValues[2]
+            val cat = match.groupValues[3]
+            val msg = match.groupValues[4]
+            val tsMs = synchronized(persistedDateFormat) {
+                runCatching { persistedDateFormat.parse(fullTs)?.time }.getOrNull() ?: 0L
+            }
+            return DiagnosticEvent(tsMs, shortTs, cat, msg)
+        }
+        return DiagnosticEvent(0L, "--:--:--.---", "Log", safeLine)
+    }
+
+    private fun appendEventToFileLocked(event: DiagnosticEvent) {
+        val file = persistFile ?: return
+        val persistedLine = formatPersistedLine(event)
+        runCatching {
+            FileOutputStream(file, true).use { out ->
+                out.write((persistedLine + "\n").toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            persistedLineCount += 1
+            if (persistedLineCount > maxPersistedLines) {
+                val lines = file.readLines(Charsets.UTF_8)
+                    .filter { it.isNotBlank() }
+                    .takeLast(compactKeepLines.coerceAtMost(maxPersistedLines))
+                rewritePersistedFileLocked(file, lines)
+                persistedLineCount = lines.size
+            }
+        }
+    }
+
+    private fun rewritePersistedFileLocked(file: File, lines: List<String>) {
+        runCatching {
+            val content = if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n"
+            file.writeText(content, Charsets.UTF_8)
+        }
+    }
 }
 
 object DiagnosticsLog {
-    val buffer = DiagnosticsRingBuffer(maxEvents = 200)
+    private const val LOG_FILE_NAME = "ecosync_diagnostics.log"
+    val buffer = DiagnosticsRingBuffer(maxEvents = 500, maxPersistedLines = 500, compactKeepLines = 450)
+
+    fun init(context: Context) {
+        val file = File(context.applicationContext.filesDir, LOG_FILE_NAME)
+        buffer.attachFile(file)
+    }
 
     fun record(category: String, message: String) {
         buffer.add(category, message)
+    }
+
+    fun normalizeClearReason(reason: String): String {
+        val trimmed = reason.trim()
+        return when {
+            trimmed == "user_unpair" || trimmed == "mac_unpair" || trimmed == "other" -> trimmed
+            trimmed.startsWith("error:") && trimmed.length > "error:".length -> trimmed
+            else -> "other"
+        }
+    }
+
+    fun recordCredentialsClearedTo(
+        targetBuffer: DiagnosticsRingBuffer,
+        reason: String,
+        errorCode: String? = null,
+        macMessage: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val normalizedReason = normalizeClearReason(reason)
+        val safeCode = errorCode?.trim()?.takeIf { it.isNotEmpty() } ?: "none"
+        val safeMsg = macMessage?.trim()?.takeIf { it.isNotEmpty() } ?: "none"
+        targetBuffer.add(
+            category = "Pair",
+            message = "Cleared paired credentials reason=$normalizedReason errorCode=$safeCode macMessage=$safeMsg",
+            nowMs = nowMs,
+        )
+    }
+
+    fun recordCredentialsCleared(
+        reason: String,
+        errorCode: String? = null,
+        macMessage: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        recordCredentialsClearedTo(
+            targetBuffer = buffer,
+            reason = reason,
+            errorCode = errorCode,
+            macMessage = macMessage,
+            nowMs = nowMs,
+        )
     }
 }
 

@@ -229,6 +229,7 @@ class EcoSyncService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        DiagnosticsLog.init(applicationContext)
         NotificationBridgeBus.serviceRef = WeakReference(this)
         store = KeystoreCredentialStore(applicationContext)
         nsdDiscovery = NsdDiscovery(applicationContext)
@@ -391,7 +392,7 @@ class EcoSyncService : Service() {
             }
         }
         closeActiveSocket(1000, "unpaired")
-        store.clearPairedCredentials()
+        clearCredentialsWithDiagnostics(reason = "user_unpair")
         fileTransferManager.cancelAll()
         releaseWifiLock()
         retryState.onConnectSuccess()
@@ -814,8 +815,12 @@ class EcoSyncService : Service() {
                 }
 
                 "unpair" -> {
-                    DiagnosticsLog.record("Pair", "Mac requested unpair; clearing credentials")
-                    store.clearPairedCredentials()
+                    val unpairReason = header.payload.optString("reason").trim().ifEmpty { null }
+                    clearCredentialsWithDiagnostics(
+                        reason = "mac_unpair",
+                        errorCode = "none",
+                        macMessage = unpairReason,
+                    )
                     cancelTimers()
                     closeActiveSocket(1000, "remote_unpair")
                     connectGuard.reset()
@@ -835,7 +840,11 @@ class EcoSyncService : Service() {
                     )
                     when (action) {
                         ErrorRecoveryAction.ClearCredentialsAndStop -> {
-                            store.clearPairedCredentials()
+                            clearCredentialsWithDiagnostics(
+                                reason = "error:${err.code}",
+                                errorCode = err.code,
+                                macMessage = err.message,
+                            )
                             cancelTimers()
                             closeActiveSocket(1002, err.code)
                             connectGuard.reset()
@@ -1229,6 +1238,19 @@ class EcoSyncService : Service() {
             }
         } catch (_: Exception) {
         }
+    }
+
+    private fun clearCredentialsWithDiagnostics(
+        reason: String,
+        errorCode: String? = null,
+        macMessage: String? = null,
+    ) {
+        DiagnosticsLog.recordCredentialsCleared(
+            reason = reason,
+            errorCode = errorCode,
+            macMessage = macMessage,
+        )
+        store.clearPairedCredentials()
     }
 
     private fun closeActiveSocket(code: Int, reason: String) {

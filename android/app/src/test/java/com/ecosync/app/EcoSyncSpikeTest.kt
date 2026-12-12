@@ -2,6 +2,7 @@ package com.ecosync.app
 
 import com.ecosync.app.data.ClipboardSyncHelper
 import com.ecosync.app.data.DeviceControlMapper
+import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.diagnostics.DiagnosticsRingBuffer
 import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
@@ -1187,6 +1188,71 @@ class EcoSyncSpikeTest {
         // Once activeSocket clears on disconnect, next connect succeeds
         val gen3 = guard.tryBegin(hasActiveSocket = false, networkHandle = 200L)
         assertEquals(3L, gen3)
+    }
+
+    @Test
+    fun diagnosticsPersistenceRecordsClearReasonsCapsAt500LinesAndRedactsSecrets() {
+        val tempDir = java.nio.file.Files.createTempDirectory("ecosync_diag_").toFile()
+        try {
+            val diagFile = java.io.File(tempDir, "ecosync_diagnostics.log")
+            val secretHex = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+            val buf = DiagnosticsRingBuffer(maxEvents = 500, maxPersistedLines = 500, compactKeepLines = 450)
+            buf.attachFile(diagFile)
+
+            // Record every clear reason + error code + Mac message text
+            DiagnosticsLog.recordCredentialsClearedTo(buf, reason = "user_unpair", nowMs = 1_700_000_001_000L)
+            DiagnosticsLog.recordCredentialsClearedTo(
+                buf,
+                reason = "mac_unpair",
+                errorCode = "none",
+                macMessage = "user_requested",
+                nowMs = 1_700_000_002_000L,
+            )
+            DiagnosticsLog.recordCredentialsClearedTo(
+                buf,
+                reason = "error:UNAUTHORIZED",
+                errorCode = "UNAUTHORIZED",
+                macMessage = "Invalid deviceSecret",
+                nowMs = 1_700_000_003_000L,
+            )
+            DiagnosticsLog.recordCredentialsClearedTo(
+                buf,
+                reason = "unexpected_custom_reason",
+                errorCode = "ERR_X",
+                macMessage = "deviceSecret=$secretHex pairToken=tok_12345 raw=$secretHex",
+                nowMs = 1_700_000_004_000L,
+            )
+
+            // Verify reload after simulated process death / reinstall
+            val reloadedBeforeCap = DiagnosticsRingBuffer(maxEvents = 500, maxPersistedLines = 500, compactKeepLines = 450)
+            reloadedBeforeCap.attachFile(diagFile)
+            val lines = reloadedBeforeCap.snapshot().map { it.message }
+            assertEquals(4, lines.size)
+            assertTrue(lines[0].contains("reason=user_unpair") && lines[0].contains("errorCode=none") && lines[0].contains("macMessage=none"))
+            assertTrue(lines[1].contains("reason=mac_unpair") && lines[1].contains("errorCode=none") && lines[1].contains("macMessage=user_requested"))
+            assertTrue(lines[2].contains("reason=error:UNAUTHORIZED") && lines[2].contains("errorCode=UNAUTHORIZED") && lines[2].contains("macMessage=Invalid deviceSecret"))
+            assertTrue(lines[3].contains("reason=other") && lines[3].contains("errorCode=ERR_X"))
+
+            val diskBeforeCap = diagFile.readText(Charsets.UTF_8)
+            assertFalse(diskBeforeCap.contains(secretHex))
+            assertFalse(diskBeforeCap.contains("tok_12345"))
+
+            // Exceed 500 lines and confirm file remains capped at <= 500 lines with newest kept
+            for (i in 1..600) {
+                reloadedBeforeCap.add("Ping", "Pong seq=$i", nowMs = 1_700_000_010_000L + i)
+            }
+            val diskLines = diagFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
+            assertTrue("Expected persisted file <= 500 lines, got ${diskLines.size}", diskLines.size <= 500)
+            assertTrue("Expected tail compaction near 450..500, got ${diskLines.size}", diskLines.size >= 450)
+            assertTrue(diskLines.last().contains("Pong seq=600"))
+
+            val reloadedAfterCap = DiagnosticsRingBuffer(maxEvents = 500, maxPersistedLines = 500, compactKeepLines = 450)
+            reloadedAfterCap.attachFile(diagFile)
+            assertEquals(diskLines.size, reloadedAfterCap.snapshot().size)
+            assertEquals("Pong seq=600", reloadedAfterCap.snapshot().last().message)
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }
 

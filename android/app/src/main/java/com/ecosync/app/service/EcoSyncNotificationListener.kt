@@ -68,6 +68,7 @@ class EcoSyncNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        DiagnosticsLog.init(applicationContext)
         NotificationBridgeBus.listenerRef = WeakReference(this)
         DiagnosticsLog.record("Notif", "NotificationListener connected")
     }
