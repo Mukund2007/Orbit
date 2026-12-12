@@ -595,6 +595,28 @@ final class EcoSyncServer: @unchecked Sendable {
         }
     }
 
+    static func filterWiFiIPv4Addresses(
+        interfaceAddresses: [String: Set<String>],
+        wifiInterfaces: Set<String>
+    ) -> Set<String> {
+        var result: Set<String> = []
+        for (name, addrs) in interfaceAddresses where wifiInterfaces.contains(name) {
+            result.formUnion(addrs)
+        }
+        return result
+    }
+
+    func evaluateInterfaceMapPathForTesting(
+        pathSatisfied: Bool,
+        previousInterfaceAddresses: [String: Set<String>],
+        currentInterfaceAddresses: [String: Set<String>],
+        wifiInterfaces: Set<String> = ["en0"]
+    ) {
+        let prev = Self.filterWiFiIPv4Addresses(interfaceAddresses: previousInterfaceAddresses, wifiInterfaces: wifiInterfaces)
+        let curr = Self.filterWiFiIPv4Addresses(interfaceAddresses: currentInterfaceAddresses, wifiInterfaces: wifiInterfaces)
+        evaluatePathForTesting(pathSatisfied: pathSatisfied, previousAddresses: prev, currentAddresses: curr)
+    }
+
     func simulateFailedListenerForTesting() {
         queue.sync {
             isListenerReady = false

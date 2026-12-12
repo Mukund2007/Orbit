@@ -888,6 +888,80 @@ class EcoSyncSpikeTest {
             com.ecosync.app.network.ErrorActionPolicy.decide("UNAUTHORIZED", fatal = true, hasStoredSecret = true),
         )
     }
+
+    @Test
+    fun errorActionPolicyMatrixAllCodesSecretAndFatalCombinations() {
+        val allCodes = listOf(
+            "SERVER_RESTART",
+            "SUPERSEDED",
+            "UNAUTHORIZED",
+            "UNSUPPORTED_VERSION",
+            "INVALID_TOKEN",
+            "PAIRING_LOCKED",
+            "RATE_LIMITED",
+            "PAIRING_CLOSED",
+            "HELLO_TIMEOUT",
+            "MESSAGE_TOO_LARGE",
+            "BAD_ENVELOPE",
+        )
+        for (code in allCodes) {
+            for (fatal in listOf(false, true)) {
+                for (hasSecret in listOf(false, true)) {
+                    val action = com.ecosync.app.network.ErrorActionPolicy.decide(code, fatal = fatal, hasStoredSecret = hasSecret)
+                    when (code) {
+                        "UNAUTHORIZED" -> assertEquals(
+                            "$code fatal=$fatal secret=$hasSecret",
+                            com.ecosync.app.network.ErrorRecoveryAction.ClearCredentialsAndStop,
+                            action,
+                        )
+                        "UNSUPPORTED_VERSION" -> assertTrue(
+                            "$code fatal=$fatal secret=$hasSecret",
+                            action is com.ecosync.app.network.ErrorRecoveryAction.StopWithFatalMessage,
+                        )
+                        "SERVER_RESTART", "SUPERSEDED" -> assertEquals(
+                            "$code fatal=$fatal secret=$hasSecret",
+                            com.ecosync.app.network.ErrorRecoveryAction.Reconnect(300L, code.lowercase()),
+                            action,
+                        )
+                        "INVALID_TOKEN", "PAIRING_LOCKED", "RATE_LIMITED", "PAIRING_CLOSED" -> {
+                            if (!hasSecret) {
+                                assertTrue(
+                                    "$code fatal=$fatal secret=$hasSecret",
+                                    action is com.ecosync.app.network.ErrorRecoveryAction.StopWithFatalMessage,
+                                )
+                            } else {
+                                assertEquals(
+                                    "$code fatal=$fatal secret=$hasSecret",
+                                    com.ecosync.app.network.ErrorRecoveryAction.Reconnect(null, code.lowercase()),
+                                    action,
+                                )
+                            }
+                        }
+                        "HELLO_TIMEOUT", "MESSAGE_TOO_LARGE", "BAD_ENVELOPE" -> {
+                            if (!fatal) {
+                                assertEquals(
+                                    "$code fatal=$fatal secret=$hasSecret",
+                                    com.ecosync.app.network.ErrorRecoveryAction.IgnoreNonFatal,
+                                    action,
+                                )
+                            } else if (!hasSecret) {
+                                assertTrue(
+                                    "$code fatal=$fatal secret=$hasSecret",
+                                    action is com.ecosync.app.network.ErrorRecoveryAction.StopWithFatalMessage,
+                                )
+                            } else {
+                                assertEquals(
+                                    "$code fatal=$fatal secret=$hasSecret",
+                                    com.ecosync.app.network.ErrorRecoveryAction.Reconnect(null, code.lowercase()),
+                                    action,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 private class FakeX509Certificate(private val derBytes: ByteArray) : X509Certificate() {

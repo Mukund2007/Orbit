@@ -1544,6 +1544,62 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertTrue(events.contains("restart=false"))
     }
 
+    func testNonWiFiEnInterfaceIPv4ChangeDoesNotRestartListener() throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let initialCount = server.restartCount
+        server.evaluateInterfaceMapPathForTesting(
+            pathSatisfied: true,
+            previousInterfaceAddresses: ["en0": ["10.78.254.141"], "en4": ["192.168.42.10"]],
+            currentInterfaceAddresses: ["en0": ["10.78.254.141"], "en4": ["192.168.42.99"]],
+            wifiInterfaces: ["en0"]
+        )
+        Thread.sleep(forTimeInterval: 0.15)
+        XCTAssertEqual(server.restartCount, initialCount)
+    }
+
+    func testWiFiIPv4ChangeRestartsListener() throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let initialCount = server.restartCount
+        server.evaluateInterfaceMapPathForTesting(
+            pathSatisfied: true,
+            previousInterfaceAddresses: ["en0": ["10.78.254.141"], "en4": ["192.168.42.10"]],
+            currentInterfaceAddresses: ["en0": ["10.78.254.199"], "en4": ["192.168.42.10"]],
+            wifiInterfaces: ["en0"]
+        )
+        Thread.sleep(forTimeInterval: 0.15)
+        XCTAssertEqual(server.restartCount, initialCount + 1)
+    }
+
     func testLogsNeverContainSecretsFingerprintsClipboardNotificationOrFileNames() async throws {
         let store = makeStore()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ecosync-log-privacy-\(UUID().uuidString)")
