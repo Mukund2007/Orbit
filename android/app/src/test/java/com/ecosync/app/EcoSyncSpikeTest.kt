@@ -782,6 +782,61 @@ class EcoSyncSpikeTest {
             events,
         )
     }
+
+    @Test
+    fun fastNetworkNotReadyScheduleWithinFirst20SecondsThenNormalBackoff() {
+        assertEquals(500L, BackoffSchedule.delayMsForFailure(1, "network_not_ready", 1_000L))
+        assertEquals(1_000L, BackoffSchedule.delayMsForFailure(2, "network_not_ready", 3_000L))
+        assertEquals(1_000L, BackoffSchedule.delayMsForFailure(3, "network_not_ready", 5_000L))
+        assertEquals(2_000L, BackoffSchedule.delayMsForFailure(4, "network_not_ready", 8_000L))
+        assertEquals(2_000L, BackoffSchedule.delayMsForFailure(5, "network_not_ready", 15_000L))
+        // After 20s window, falls back to normal backoff
+        assertEquals(16_000L, BackoffSchedule.delayMsForFailure(5, "network_not_ready", 25_000L))
+        // Non-network_not_ready failures use normal backoff immediately
+        assertEquals(1_000L, BackoffSchedule.delayMsForFailure(1, "refused", 1_000L))
+        assertEquals(2_000L, BackoffSchedule.delayMsForFailure(2, "closed", 1_000L))
+    }
+
+    @Test
+    fun nsdDiscoveryDeliversResolvedHostImmediatelyWithoutWaitingForWindowEnd() {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var delivered: com.ecosync.app.network.DiscoveredHost? = null
+        var stopped = false
+
+        val fakeTransport = object : com.ecosync.app.network.NsdDiscoveryTransport {
+            override fun startDiscovery(
+                onStarted: () -> Unit,
+                onServiceFound: (String, String, ((com.ecosync.app.network.DiscoveredHost?) -> Unit) -> Unit) -> Unit,
+                onStartFailed: (Int) -> Unit,
+            ) {
+                onStarted()
+                // Simulate service found + async resolve arriving at t=150ms inside a 10_000ms window
+                Thread {
+                    Thread.sleep(150)
+                    onServiceFound("mukund's MacBook Air", "_ecosync._tcp.") { onMatch ->
+                        onMatch(com.ecosync.app.network.DiscoveredHost("10.78.254.141", 54321))
+                    }
+                }.start()
+            }
+
+            override fun stopDiscovery() {
+                stopped = true
+            }
+        }
+
+        val coordinator = com.ecosync.app.network.NsdDiscoveryCoordinator(fakeTransport)
+        val startedNs = System.nanoTime()
+        coordinator.discover(timeoutMs = 10_000L) { host ->
+            delivered = host
+            latch.countDown()
+        }
+
+        assertTrue("Expected NSD resolve well before 10s window end", latch.await(1_000L, java.util.concurrent.TimeUnit.MILLISECONDS))
+        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+        assertTrue("Expected delivery within 1000ms, was ${elapsedMs}ms", elapsedMs < 1_000L)
+        assertEquals(com.ecosync.app.network.DiscoveredHost("10.78.254.141", 54321), delivered)
+        assertTrue("Expected timer/discovery stopped on resolve", stopped)
+    }
 }
 
 private class FakeX509Certificate(private val derBytes: ByteArray) : X509Certificate() {

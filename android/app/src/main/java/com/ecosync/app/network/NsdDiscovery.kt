@@ -7,6 +7,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import com.ecosync.app.diagnostics.DiagnosticsLog
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class DiscoveredHost(
@@ -28,19 +30,25 @@ object NsdMatcher {
     }
 }
 
-class NsdDiscovery(context: Context) {
-    private val appContext = context.applicationContext
-    private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
-    private val wifiManager = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-    private val executor = Executors.newSingleThreadExecutor()
+interface NsdDiscoveryTransport {
+    fun startDiscovery(
+        onStarted: () -> Unit,
+        onServiceFound: (name: String, type: String, resolve: ((DiscoveredHost?) -> Unit) -> Unit) -> Unit,
+        onStartFailed: (errorCode: Int) -> Unit,
+    )
+    fun stopDiscovery()
+}
 
-    private var multicastLock: WifiManager.MulticastLock? = null
-    private var activeListener: NsdManager.DiscoveryListener? = null
+class NsdDiscoveryCoordinator(
+    private val transport: NsdDiscoveryTransport,
+) {
+    private val timeoutScheduler = Executors.newSingleThreadScheduledExecutor()
+    private val callbackExecutor = Executors.newCachedThreadPool()
     private val isRunning = AtomicBoolean(false)
+    private var timeoutFuture: ScheduledFuture<*>? = null
 
-    fun discoverMac(
-        expectedMacDeviceId: String,
-        timeoutMs: Long = 3_500L,
+    fun discover(
+        timeoutMs: Long,
         onResult: (DiscoveredHost?) -> Unit,
     ) {
         stop()
@@ -54,63 +62,136 @@ class NsdDiscovery(context: Context) {
             }
         }
 
-        try {
-            multicastLock = wifiManager?.createMulticastLock("EcoSyncNsdLock")?.apply {
-                setReferenceCounted(true)
-                acquire()
-            }
-        } catch (e: Exception) {
-            DiagnosticsLog.record("NSD", "MulticastLock acquire failed: ${e.message}")
-        }
-
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {
-                DiagnosticsLog.record("NSD", "Discovery started for $regType")
-            }
-
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!isRunning.get() || completed.get()) return
-                DiagnosticsLog.record(
-                    "NSD",
-                    "Service found name=${serviceInfo.serviceName} type=${serviceInfo.serviceType}",
-                )
-                resolveService(serviceInfo, expectedMacDeviceId) { match ->
-                    if (match != null) {
-                        DiagnosticsLog.record("NSD", "Matched Mac deviceId via mDNS -> ${match.host}:${match.port}")
-                        finish(match)
-                    }
-                }
-            }
-
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
-            override fun onDiscoveryStopped(serviceType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                DiagnosticsLog.record("NSD", "Start discovery failed code=$errorCode")
-                finish(null)
-            }
-
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
-        }
-
-        activeListener = listener
-        try {
-            nsdManager.discoverServices(NsdMatcher.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
-        } catch (e: Exception) {
-            DiagnosticsLog.record("NSD", "discoverServices threw: ${e.message}")
-            finish(null)
-            return
-        }
-
-        executor.execute {
-            try {
-                Thread.sleep(timeoutMs)
+        timeoutFuture = timeoutScheduler.schedule(
+            {
                 if (!completed.get()) {
                     DiagnosticsLog.record("NSD", "Discovery timed out after ${timeoutMs}ms; using saved host fallback")
                     finish(null)
                 }
-            } catch (_: InterruptedException) {
+            },
+            timeoutMs,
+            TimeUnit.MILLISECONDS,
+        )
+
+        transport.startDiscovery(
+            onStarted = {
+                DiagnosticsLog.record("NSD", "Discovery started for ${NsdMatcher.SERVICE_TYPE}")
+            },
+            onServiceFound = { name, type, resolve ->
+                if (!isRunning.get() || completed.get()) return@startDiscovery
+                DiagnosticsLog.record("NSD", "Service found name=$name type=$type")
+                callbackExecutor.execute {
+                    resolve { match ->
+                        if (match != null) {
+                            DiagnosticsLog.record("NSD", "Matched Mac deviceId via mDNS -> ${match.host}:${match.port}")
+                            finish(match)
+                        }
+                    }
+                }
+            },
+            onStartFailed = { errorCode ->
+                DiagnosticsLog.record("NSD", "Start discovery failed code=$errorCode")
+                finish(null)
+            },
+        )
+    }
+
+    fun stop() {
+        isRunning.set(false)
+        timeoutFuture?.cancel(false)
+        timeoutFuture = null
+        transport.stopDiscovery()
+    }
+}
+
+class NsdDiscovery(context: Context) {
+    private val appContext = context.applicationContext
+    private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as NsdManager
+    private val wifiManager = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val callbackExecutor = Executors.newCachedThreadPool()
+
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private var activeListener: NsdManager.DiscoveryListener? = null
+    private var activeServiceInfoCallback: NsdManager.ServiceInfoCallback? = null
+
+    private val coordinator = NsdDiscoveryCoordinator(
+        object : NsdDiscoveryTransport {
+            override fun startDiscovery(
+                onStarted: () -> Unit,
+                onServiceFound: (name: String, type: String, resolve: ((DiscoveredHost?) -> Unit) -> Unit) -> Unit,
+                onStartFailed: (errorCode: Int) -> Unit,
+            ) {
+                try {
+                    multicastLock = wifiManager?.createMulticastLock("EcoSyncNsdLock")?.apply {
+                        setReferenceCounted(true)
+                        acquire()
+                    }
+                } catch (e: Exception) {
+                    DiagnosticsLog.record("NSD", "MulticastLock acquire failed: ${e.message}")
+                }
+
+                val expectedId = currentExpectedMacDeviceId
+                val listener = object : NsdManager.DiscoveryListener {
+                    override fun onDiscoveryStarted(regType: String) = onStarted()
+
+                    override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                        onServiceFound(serviceInfo.serviceName, serviceInfo.serviceType) { onMatch ->
+                            resolveService(serviceInfo, expectedId, onMatch)
+                        }
+                    }
+
+                    override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
+                    override fun onDiscoveryStopped(serviceType: String) {}
+                    override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = onStartFailed(errorCode)
+                    override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
+                }
+                activeListener = listener
+                try {
+                    nsdManager.discoverServices(NsdMatcher.SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+                } catch (e: Exception) {
+                    DiagnosticsLog.record("NSD", "discoverServices threw: ${e.message}")
+                    onStartFailed(-1)
+                }
             }
-        }
+
+            override fun stopDiscovery() {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    activeServiceInfoCallback?.let { cb ->
+                        try {
+                            nsdManager.unregisterServiceInfoCallback(cb)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    activeServiceInfoCallback = null
+                }
+                activeListener?.let { listener ->
+                    try {
+                        nsdManager.stopServiceDiscovery(listener)
+                    } catch (_: Exception) {
+                    }
+                }
+                activeListener = null
+                try {
+                    if (multicastLock?.isHeld == true) {
+                        multicastLock?.release()
+                    }
+                } catch (_: Exception) {
+                }
+                multicastLock = null
+            }
+        },
+    )
+
+    @Volatile
+    private var currentExpectedMacDeviceId: String = ""
+
+    fun discoverMac(
+        expectedMacDeviceId: String,
+        timeoutMs: Long = 3_500L,
+        onResult: (DiscoveredHost?) -> Unit,
+    ) {
+        currentExpectedMacDeviceId = expectedMacDeviceId
+        coordinator.discover(timeoutMs = timeoutMs, onResult = onResult)
     }
 
     @Suppress("DEPRECATION")
@@ -120,40 +201,38 @@ class NsdDiscovery(context: Context) {
         onMatch: (DiscoveredHost?) -> Unit,
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            nsdManager.registerServiceInfoCallback(
-                serviceInfo,
-                executor,
-                object : NsdManager.ServiceInfoCallback {
-                    override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                        DiagnosticsLog.record("NSD", "ServiceInfoCallback registration failed code=$errorCode")
+            val cb = object : NsdManager.ServiceInfoCallback {
+                override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                    DiagnosticsLog.record("NSD", "ServiceInfoCallback registration failed code=$errorCode")
+                    onMatch(null)
+                }
+
+                override fun onServiceUpdated(updated: NsdServiceInfo) {
+                    val attrs = updated.attributes
+                    val hostAddr = updated.hostAddresses.firstOrNull { !it.isLoopbackAddress }?.hostAddress
+                    val port = updated.port
+                    val decodedId = NsdMatcher.decodeDeviceId(attrs)
+                    val isMatch = NsdMatcher.matchesDeviceId(attrs, expectedMacDeviceId)
+                    DiagnosticsLog.record(
+                        "NSD",
+                        "Resolved(API34+) host=${hostAddr ?: "null"} port=$port txtKeys=${attrs.keys.sorted()} decodedId=${decodedId?.take(8) ?: "null"} expected=${expectedMacDeviceId.take(8)} match=$isMatch",
+                    )
+                    try {
+                        nsdManager.unregisterServiceInfoCallback(this)
+                    } catch (_: Exception) {
+                    }
+                    if (isMatch && hostAddr != null && port > 0) {
+                        onMatch(DiscoveredHost(hostAddr, port))
+                    } else {
                         onMatch(null)
                     }
+                }
 
-                    override fun onServiceUpdated(updated: NsdServiceInfo) {
-                        val attrs = updated.attributes
-                        val hostAddr = updated.hostAddresses.firstOrNull { !it.isLoopbackAddress }?.hostAddress
-                        val port = updated.port
-                        val decodedId = NsdMatcher.decodeDeviceId(attrs)
-                        val isMatch = NsdMatcher.matchesDeviceId(attrs, expectedMacDeviceId)
-                        DiagnosticsLog.record(
-                            "NSD",
-                            "Resolved(API34+) host=${hostAddr ?: "null"} port=$port txtKeys=${attrs.keys.sorted()} decodedId=${decodedId?.take(8) ?: "null"} expected=${expectedMacDeviceId.take(8)} match=$isMatch",
-                        )
-                        try {
-                            nsdManager.unregisterServiceInfoCallback(this)
-                        } catch (_: Exception) {
-                        }
-                        if (isMatch && hostAddr != null && port > 0) {
-                            onMatch(DiscoveredHost(hostAddr, port))
-                        } else {
-                            onMatch(null)
-                        }
-                    }
-
-                    override fun onServiceLost() {}
-                    override fun onServiceInfoCallbackUnregistered() {}
-                },
-            )
+                override fun onServiceLost() {}
+                override fun onServiceInfoCallbackUnregistered() {}
+            }
+            activeServiceInfoCallback = cb
+            nsdManager.registerServiceInfoCallback(serviceInfo, callbackExecutor, cb)
         } else {
             nsdManager.resolveService(
                 serviceInfo,
@@ -184,20 +263,6 @@ class NsdDiscovery(context: Context) {
     }
 
     fun stop() {
-        isRunning.set(false)
-        activeListener?.let { listener ->
-            try {
-                nsdManager.stopServiceDiscovery(listener)
-            } catch (_: Exception) {
-            }
-        }
-        activeListener = null
-        try {
-            if (multicastLock?.isHeld == true) {
-                multicastLock?.release()
-            }
-        } catch (_: Exception) {
-        }
-        multicastLock = null
+        coordinator.stop()
     }
 }

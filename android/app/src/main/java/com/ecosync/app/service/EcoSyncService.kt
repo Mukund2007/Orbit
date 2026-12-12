@@ -159,6 +159,7 @@ class EcoSyncService : Service() {
     private var activeWifiNetwork: Network? = null
     private var backoffAttempt = 0
     private var outageStartMs = 0L
+    private var lastNetworkAvailableMs = 0L
     private var lastNsdWindowStartMs = 0L
     @Volatile
     private var isNsdRunning = false
@@ -177,7 +178,9 @@ class EcoSyncService : Service() {
             if (changed) {
                 DiagnosticsLog.record("Net", "Wi-Fi available net=${network.networkHandle}; resetting backoff")
                 backoffAttempt = 0
-                outageStartMs = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                outageStartMs = now
+                lastNetworkAvailableMs = now
                 lastNsdWindowStartMs = 0L
                 if (store.loadPairedCredentials() != null && !isStopping) {
                     scheduleReconnect(immediate = true, reason = "network_available")
@@ -504,6 +507,9 @@ class EcoSyncService : Service() {
             val caps = active?.let { connectivityManager.getNetworkCapabilities(it) }
             if (active != null && caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
                 activeWifiNetwork = active
+                if (lastNetworkAvailableMs == 0L) {
+                    lastNetworkAvailableMs = System.currentTimeMillis()
+                }
                 DiagnosticsLog.record("Net", "Recovered Wi-Fi net=${active.networkHandle} via activeNetwork")
             }
         }
@@ -647,7 +653,7 @@ class EcoSyncService : Service() {
                 val failureClass = SocketFailureClassifier.classify(t)
                 val causes = SocketFailureClassifier.describeCauseChain(t)
                 DiagnosticsLog.record("WS", "Failure [class=$failureClass] target=$target net=$netId causes=$causes")
-                handleDisconnect("$failureClass: ${t.message ?: t.javaClass.simpleName}")
+                handleDisconnect("$failureClass: ${t.message ?: t.javaClass.simpleName}", failureClass = failureClass)
             }
         })
     }
@@ -912,7 +918,7 @@ class EcoSyncService : Service() {
         )
     }
 
-    private fun handleDisconnect(reason: String) {
+    private fun handleDisconnect(reason: String, failureClass: String = "other") {
         pingFuture?.cancel(false)
         pongTimeoutFuture?.cancel(false)
         activeSocket = null
@@ -924,15 +930,20 @@ class EcoSyncService : Service() {
             updateStatus(ConnectionPhase.ERROR, reason, null)
             return
         }
-        scheduleReconnect(immediate = false, reason = reason)
+        scheduleReconnect(immediate = false, reason = reason, failureClass = failureClass)
     }
 
-    private fun scheduleReconnect(immediate: Boolean, reason: String) {
+    private fun scheduleReconnect(immediate: Boolean, reason: String, failureClass: String = "other") {
         if (isStopping) return
         reconnectFuture?.cancel(false)
         val delayMs = if (immediate) 0L else {
             backoffAttempt += 1
-            BackoffSchedule.delayMsForAttempt(backoffAttempt)
+            val msSinceAvail = if (lastNetworkAvailableMs > 0L) {
+                System.currentTimeMillis() - lastNetworkAvailableMs
+            } else {
+                Long.MAX_VALUE
+            }
+            BackoffSchedule.delayMsForFailure(backoffAttempt, failureClass, msSinceAvail)
         }
         val creds = store.loadPairedCredentials() ?: return
         DiagnosticsLog.record("Backoff", "Reconnect in ${delayMs}ms (attempt=$backoffAttempt, reason=$reason)")
