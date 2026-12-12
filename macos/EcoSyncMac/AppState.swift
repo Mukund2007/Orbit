@@ -45,6 +45,7 @@ final class AppState {
         static let syncNotifDismissals = "ecosync.syncNotifDismissals"
         static let openAppOnNotifClick = "ecosync.openAppOnNotifClick"
         static let systemNotifMode = "ecosync.systemNotifMode"
+        static let hideMessageContent = "ecosync.hideMessageContent"
         static let callAlertMode = "ecosync.callAlertMode"
         static let ringForCalls = "ecosync.ringForCalls"
         static let mutedNotifPackages = "ecosync.mutedNotifPackages"
@@ -63,6 +64,13 @@ final class AppState {
 
     var systemNotifMode: String = UserDefaults.standard.string(forKey: DefaultsKey.systemNotifMode) ?? "default" {
         didSet { UserDefaults.standard.set(systemNotifMode, forKey: DefaultsKey.systemNotifMode) }
+    }
+
+    var hideMessageContent: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.hideMessageContent) as? Bool) ?? true {
+        didSet {
+            UserDefaults.standard.set(hideMessageContent, forKey: DefaultsKey.hideMessageContent)
+            notificationBridge?.hideMessageContent = hideMessageContent
+        }
     }
 
     var callAlertMode: String = UserDefaults.standard.string(forKey: DefaultsKey.callAlertMode) ?? "popup" {
@@ -238,6 +246,7 @@ final class AppState {
             notifBridge.isEnabled = mirrorNotifications
             notifBridge.syncDismissals = syncNotifDismissals
             notifBridge.mutedPackages = mutedNotifPackages
+            notifBridge.hideMessageContent = hideMessageContent
             self.notificationBridge = notifBridge
 
             var serverConfig = EcoSyncServer.Configuration()
@@ -302,8 +311,9 @@ final class AppState {
                             NSSound.beep()
                         }
                     } else if !payload.isCall && self.systemNotifMode != "system_only" {
+                        let popupPayload = notifBridge.displayPayload(for: payload)
                         self.floatingPopup.showNotification(
-                            payload,
+                            popupPayload,
                             onReply: { replyText in
                                 notifBridge.sendReply(notifId: payload.notifId, replyText: replyText)
                             },

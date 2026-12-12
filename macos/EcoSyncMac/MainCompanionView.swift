@@ -1205,6 +1205,14 @@ struct MainCompanionView: View {
                 }
                 Divider()
                 HStack {
+                    Label("Hide message content", systemImage: "eye.slash")
+                    Spacer()
+                    Toggle("", isOn: $appState.hideMessageContent)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
+                Divider()
+                HStack {
                     HStack(spacing: 6) {
                         Label("Open app on notification click", systemImage: "arrow.up.forward.app")
                         Text("BETA")

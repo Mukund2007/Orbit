@@ -1128,6 +1128,49 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertEqual(savedBytes, fileData)
         client.close()
     }
+
+    @MainActor
+    func testHideMessageContentDefaultsOnAndRedactsPopupAndHistory() {
+        final class SpyPresenter: NotificationPresenting {
+            var posted: [NotifPostPayload] = []
+            func requestAuthorizationIfNeeded() {}
+            func postNotification(_ notif: NotifPostPayload) { posted.append(notif) }
+            func removeNotification(notifId: String) {}
+            func removeAllMirrored() {}
+        }
+
+        let presenter = SpyPresenter()
+        let bridge = NotificationBridge(presenter: presenter)
+        bridge.isEnabled = true
+        XCTAssertTrue(bridge.hideMessageContent)
+
+        let msg = NotifPostPayload(
+            notifId: "n-priv-1",
+            packageName: "com.whatsapp",
+            appName: "WhatsApp",
+            title: "Alex",
+            text: "Secret message body",
+            timestampMs: 1_700_000_000_000,
+            canReply: true,
+            replyLabel: "Reply",
+            isCall: false,
+            callState: nil,
+            callConnectedAtMs: nil,
+            callElapsedMs: nil
+        )
+        bridge.handleInboundPost(msg)
+        XCTAssertEqual(presenter.posted.last?.appName, "WhatsApp")
+        XCTAssertEqual(presenter.posted.last?.title, "Alex")
+        XCTAssertEqual(presenter.posted.last?.text, "")
+        XCTAssertEqual(bridge.history.first?.appName, "WhatsApp")
+        XCTAssertEqual(bridge.history.first?.title, "Alex")
+        XCTAssertEqual(bridge.history.first?.body, "")
+
+        bridge.hideMessageContent = false
+        bridge.handleInboundPost(msg)
+        XCTAssertEqual(presenter.posted.last?.text, "Secret message body")
+        XCTAssertEqual(bridge.history.first?.body, "Secret message body")
+    }
 }
 
 // MARK: - Test Loopback Client

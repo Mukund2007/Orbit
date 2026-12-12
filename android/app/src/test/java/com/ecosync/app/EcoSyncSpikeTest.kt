@@ -376,6 +376,8 @@ class EcoSyncSpikeTest {
         assertTrue(NotificationSanitizer.shouldMirror("com.whatsapp", true, false, true, "Alex", "Incoming call"))
         assertFalse(NotificationSanitizer.shouldMirror("com.whatsapp", false, true, false, "3 messages", ""))
         assertFalse(NotificationSanitizer.shouldMirror("com.android.mms", false, false, false, "Messages", "Sensitive notification content hidden"))
+        assertFalse(NotificationSanitizer.shouldMirror("com.whatsapp", false, false, false, "Alex", "Secret message", isSecret = true))
+        assertFalse(NotificationSanitizer.shouldMirror("com.whatsapp", false, false, false, "Bank", "OTP: 123456", isSensitive = true))
         assertTrue(NotificationSanitizer.shouldMirror("com.whatsapp", false, false, false, "Alex", "Hello!"))
 
         val longText = "x".repeat(2_500)

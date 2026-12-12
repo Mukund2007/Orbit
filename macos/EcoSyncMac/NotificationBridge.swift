@@ -178,6 +178,7 @@ final class NotificationBridge {
     private let nowProvider: () -> Date
     var isEnabled: Bool = false
     var syncDismissals: Bool = true
+    var hideMessageContent: Bool = true
     var mutedPackages: Set<String> = []
     private(set) var activeNotifications: [NotifPostPayload] = []
     private(set) var activeCall: NotifPostPayload?
@@ -201,6 +202,24 @@ final class NotificationBridge {
 
     func requestPermission() {
         presenter.requestAuthorizationIfNeeded()
+    }
+
+    func displayPayload(for payload: NotifPostPayload) -> NotifPostPayload {
+        guard hideMessageContent, !payload.isCall else { return payload }
+        return NotifPostPayload(
+            notifId: payload.notifId,
+            packageName: payload.packageName,
+            appName: payload.appName,
+            title: payload.title,
+            text: "",
+            timestampMs: payload.timestampMs,
+            canReply: payload.canReply,
+            replyLabel: payload.replyLabel,
+            isCall: payload.isCall,
+            callState: payload.callState,
+            callConnectedAtMs: payload.callConnectedAtMs,
+            callElapsedMs: payload.callElapsedMs
+        )
     }
 
     func handleInboundPost(_ payload: NotifPostPayload) {
@@ -272,21 +291,25 @@ final class NotificationBridge {
             onUpdate?()
             return
         } else {
-            activeNotifications.removeAll { $0.notifId == payload.notifId }
-            activeNotifications.insert(payload, at: 0)
+            let displayed = displayPayload(for: payload)
+            activeNotifications.removeAll { $0.notifId == displayed.notifId }
+            activeNotifications.insert(displayed, at: 0)
             if activeNotifications.count > 20 {
                 activeNotifications.removeLast(activeNotifications.count - 20)
             }
             let lower = (payload.title + " " + payload.text).lowercased()
             let badge: String? = lower.contains("missed call") ? "Missed Call" : nil
             upsertHistory(
-                notifId: payload.notifId,
-                appName: payload.appName,
-                title: payload.title,
-                body: payload.text,
+                notifId: displayed.notifId,
+                appName: displayed.appName,
+                title: displayed.title,
+                body: displayed.text,
                 isCall: lower.contains("missed call"),
                 outcomeBadge: badge
             )
+            presenter.postNotification(displayed)
+            onUpdate?()
+            return
         }
         presenter.postNotification(payload)
         onUpdate?()

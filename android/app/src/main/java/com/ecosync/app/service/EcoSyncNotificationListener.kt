@@ -78,6 +78,9 @@ class EcoSyncNotificationListener : NotificationListenerService() {
         val isCall = notif.category == Notification.CATEGORY_CALL || isCallStyleNotification(extras)
         val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val isGroupSummary = (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        val isSecret = notif.visibility == Notification.VISIBILITY_SECRET
+        val isSensitive = extras.getBoolean("android.app.extra.SENSITIVE_CONTENT", false) ||
+            extras.getBoolean("android.sensitiveContent", false)
 
         if (!NotificationSanitizer.shouldMirror(
                 packageName = sbn.packageName,
@@ -86,6 +89,8 @@ class EcoSyncNotificationListener : NotificationListenerService() {
                 isCall = isCall,
                 title = rawTitle,
                 text = text,
+                isSecret = isSecret,
+                isSensitive = isSensitive,
             )
         ) {
             return
