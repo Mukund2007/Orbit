@@ -54,8 +54,14 @@ class EcoSyncNotificationListener : NotificationListenerService() {
     private val systemRedactedPlaceholder: String? by lazy {
         try {
             val resId = Resources.getSystem().getIdentifier("redacted_notification_message", "string", "android")
-            if (resId != 0) Resources.getSystem().getString(resId) else null
-        } catch (_: Exception) {
+            if (resId != 0) {
+                Resources.getSystem().getString(resId)
+            } else {
+                DiagnosticsLog.record("Notif", "redacted_notification_message resource not found (resId=0)")
+                null
+            }
+        } catch (e: Exception) {
+            DiagnosticsLog.record("Notif", "redacted_notification_message lookup failed: ${e.message}")
             null
         }
     }
