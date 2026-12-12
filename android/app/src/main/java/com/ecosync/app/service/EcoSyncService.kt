@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -23,6 +24,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
@@ -33,6 +35,7 @@ import com.ecosync.app.data.DeviceControlManager
 import com.ecosync.app.data.KeystoreCredentialStore
 import com.ecosync.app.data.PairedMacCredentials
 import com.ecosync.app.diagnostics.DiagnosticsLog
+import com.ecosync.app.diagnostics.SocketFailureClassifier
 import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.HeartbeatTracker
@@ -164,7 +167,7 @@ class EcoSyncService : Service() {
             val changed = activeWifiNetwork != network
             activeWifiNetwork = network
             if (changed) {
-                DiagnosticsLog.record("Net", "Wi-Fi network available; resetting backoff")
+                DiagnosticsLog.record("Net", "Wi-Fi available net=${network.networkHandle}; resetting backoff")
                 backoffAttempt = 0
                 if (store.loadPairedCredentials() != null && !isStopping) {
                     scheduleReconnect(immediate = true, reason = "network_available")
@@ -175,7 +178,7 @@ class EcoSyncService : Service() {
         override fun onLost(network: Network) {
             if (activeWifiNetwork == network) {
                 activeWifiNetwork = null
-                DiagnosticsLog.record("Net", "Wi-Fi network lost")
+                DiagnosticsLog.record("Net", "Wi-Fi lost net=${network.networkHandle}")
                 closeActiveSocket(code = 1001, reason = "wifi_lost")
                 updateStatus(
                     phase = ConnectionPhase.DISCONNECTED,
@@ -213,6 +216,7 @@ class EcoSyncService : Service() {
         telephonyManager = applicationContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
 
         createNotificationChannel()
+        logServiceStartupDiagnostics()
         registerWifiCallback()
         registerCallStateCallbackIfPermitted()
         registerAudioStateReceiver()
@@ -489,10 +493,14 @@ class EcoSyncService : Service() {
 
         nsdDiscovery.discoverMac(creds.macDeviceId, timeoutMs = 3_500L) { discovered ->
             if (isStopping) return@discoverMac
+            val netId = activeWifiNetwork?.networkHandle?.toString() ?: "none"
             val targetHost = discovered?.host ?: creds.host
             val targetPort = discovered?.port ?: creds.port
             if (discovered != null) {
+                DiagnosticsLog.record("Conn", "NSD resolved ${discovered.host}:${discovered.port} (net=$netId)")
                 store.updateHostPort(targetHost, targetPort)
+            } else {
+                DiagnosticsLog.record("Conn", "NSD timed out/empty; fallback to ${creds.host}:${creds.port} (net=$netId)")
             }
             openWebSocket(
                 host = targetHost,
@@ -517,8 +525,9 @@ class EcoSyncService : Service() {
         heartbeat.reset()
 
         val target = "$host:$port"
+        val netId = activeWifiNetwork?.networkHandle?.toString() ?: "none"
         updateStatus(ConnectionPhase.CONNECTING, "Connecting to $target", macName)
-        DiagnosticsLog.record("WS", "Connecting to wss://$target")
+        DiagnosticsLog.record("WS", "Connecting to wss://$target (net=$netId)")
 
         val trustManager = PinnedFingerprintTrustManager(fingerprint) {
             DiagnosticsLog.record("TLS", "Pinned leaf cert verified")
@@ -580,7 +589,7 @@ class EcoSyncService : Service() {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (activeSocket !== webSocket) return
-                DiagnosticsLog.record("WS", "Closed code=$code reason=$reason")
+                DiagnosticsLog.record("WS", "Closed [class=closed] code=$code reason=$reason target=$target net=$netId")
                 handleDisconnect("Closed ($code)")
             }
 
@@ -597,9 +606,10 @@ class EcoSyncService : Service() {
                     )
                     return
                 }
+                val failureClass = SocketFailureClassifier.classify(t)
                 val msg = t.message ?: t.javaClass.simpleName
-                DiagnosticsLog.record("WS", "Failure: $msg")
-                handleDisconnect(msg)
+                DiagnosticsLog.record("WS", "Failure [class=$failureClass] target=$target net=$netId err=$msg")
+                handleDisconnect("$failureClass: $msg")
             }
         })
     }
@@ -1133,6 +1143,27 @@ class EcoSyncService : Service() {
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .build()
+    }
+
+    private fun logServiceStartupDiagnostics() {
+        val startedAt = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+            .format(java.util.Date())
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoringBattery = pm?.isIgnoringBatteryOptimizations(packageName) == true
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+        val bucketName = when (val bucket = usm?.appStandbyBucket) {
+            UsageStatsManager.STANDBY_BUCKET_ACTIVE -> "ACTIVE"
+            UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> "WORKING_SET"
+            UsageStatsManager.STANDBY_BUCKET_FREQUENT -> "FREQUENT"
+            UsageStatsManager.STANDBY_BUCKET_RARE -> "RARE"
+            UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> "RESTRICTED"
+            null -> "UNKNOWN"
+            else -> "BUCKET_$bucket"
+        }
+        DiagnosticsLog.record(
+            "Service",
+            "Started at $startedAt | batteryExempt=$ignoringBattery | standbyBucket=$bucketName",
+        )
     }
 
     private fun createNotificationChannel() {

@@ -82,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1088,8 +1089,22 @@ private fun DiagnosticsScreen() {
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            TextButton(onClick = { DiagnosticsLog.buffer.clear() }) {
-                Text("Clear")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                val context = LocalContext.current
+                TextButton(
+                    onClick = {
+                        val logText = events.joinToString("\n") { it.formatLine() }
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("EcoSync Diagnostics", logText))
+                        android.widget.Toast.makeText(context, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    enabled = events.isNotEmpty(),
+                ) {
+                    Text("Copy log")
+                }
+                TextButton(onClick = { DiagnosticsLog.buffer.clear() }) {
+                    Text("Clear")
+                }
             }
         }
 

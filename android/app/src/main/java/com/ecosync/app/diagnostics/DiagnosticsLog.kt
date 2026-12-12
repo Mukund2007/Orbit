@@ -54,3 +54,16 @@ object DiagnosticsLog {
         buffer.add(category, message)
     }
 }
+
+object SocketFailureClassifier {
+    fun classify(t: Throwable): String {
+        val msg = t.message?.lowercase().orEmpty()
+        return when {
+            t is java.net.SocketTimeoutException -> "timeout"
+            t is java.net.ConnectException || msg.contains("econnrefused") || msg.contains("connection refused") -> "refused"
+            t is javax.net.ssl.SSLException || t is java.security.cert.CertificateException -> "TLS"
+            t is java.io.EOFException || msg.contains("closed") || msg.contains("reset") || msg.contains("broken pipe") -> "closed"
+            else -> "other(${t.javaClass.simpleName})"
+        }
+    }
+}
