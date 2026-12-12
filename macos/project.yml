@@ -32,6 +32,16 @@ targets:
         ENABLE_APP_SANDBOX: YES
         CODE_SIGN_STYLE: Automatic
         COMBINE_HIDPI_IMAGES: YES
+    postCompileScripts:
+      - name: Stamp Git SHA in Info.plist
+        basedOnDependencyAnalysis: false
+        script: |
+          SHA=$(git -C "${SRCROOT}/.." rev-parse --short HEAD 2>/dev/null || echo "unknown")
+          PLIST="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
+          if [ -f "$PLIST" ]; then
+            /usr/libexec/PlistBuddy -c "Delete :EcoSyncGitSHA" "$PLIST" 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :EcoSyncGitSHA string $SHA" "$PLIST"
+          fi
     info:
       path: EcoSyncMac/Info.plist
       properties:

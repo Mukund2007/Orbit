@@ -218,6 +218,7 @@ final class AppState {
     private var batteryRefreshTimer: Timer?
 
     init() {
+        EcoSyncLogger.logPublic("App", "EcoSyncMac startup version=\(BuildInfo.version) sha=\(BuildInfo.gitSha)")
         self.phoneWallpaperImage = Self.loadSavedWallpaper()
         EcoSyncLogger.onNewEntry = { [weak self] in
             Task { @MainActor [weak self] in

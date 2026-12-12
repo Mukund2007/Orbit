@@ -1164,7 +1164,7 @@ private fun DiagnosticsScreen() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "${events.size} of 200 events",
+                "${events.size} of 200 events · ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1172,7 +1172,8 @@ private fun DiagnosticsScreen() {
                 val context = LocalContext.current
                 TextButton(
                     onClick = {
-                        val logText = events.joinToString("\n") { it.formatLine() }
+                        val header = "EcoSync Android ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})"
+                        val logText = header + "\n" + events.joinToString("\n") { it.formatLine() }
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("EcoSync Diagnostics", logText))
                         android.widget.Toast.makeText(context, "Diagnostics copied", android.widget.Toast.LENGTH_SHORT).show()

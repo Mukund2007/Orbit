@@ -11,6 +11,18 @@ val keystoreProps = Properties().apply {
         keystorePropsFile.inputStream().use { load(it) }
     }
 }
+val gitSha: String = try {
+    ProcessBuilder("git", "rev-parse", "--short", "HEAD")
+        .directory(rootProject.projectDir.parentFile)
+        .redirectErrorStream(true)
+        .start()
+        .let { proc ->
+            proc.inputStream.bufferedReader().readText().trim().also { proc.waitFor() }
+        }
+        .ifEmpty { "unknown" }
+} catch (_: Exception) {
+    "unknown"
+}
 
 android {
     namespace = "com.ecosync.app"
@@ -22,6 +34,7 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
     }
 
     signingConfigs {

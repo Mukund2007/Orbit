@@ -844,6 +844,18 @@ struct MainCompanionView: View {
                 )
 
                 Spacer()
+
+                Divider()
+                    .padding(.vertical, 4)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("About EcoSync")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("v\(BuildInfo.version) (\(BuildInfo.gitSha))")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 10)
             }
             .padding(14)
             .frame(width: 220)

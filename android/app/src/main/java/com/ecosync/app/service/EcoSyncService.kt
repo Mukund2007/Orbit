@@ -29,6 +29,7 @@ import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.ecosync.app.BuildConfig
 import com.ecosync.app.MainActivity
 import com.ecosync.app.data.ClipboardSyncHelper
 import com.ecosync.app.data.DeviceControlManager
@@ -1262,7 +1263,7 @@ class EcoSyncService : Service() {
         }
         DiagnosticsLog.record(
             "Service",
-            "Started at $startedAt | batteryExempt=$ignoringBattery | standbyBucket=$bucketName",
+            "Started at $startedAt | build=${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA}) | batteryExempt=$ignoringBattery | standbyBucket=$bucketName",
         )
     }
 
