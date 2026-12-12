@@ -312,12 +312,11 @@ object NotificationSanitizer {
         title: String,
         text: String,
         isSecret: Boolean = false,
-        isSensitive: Boolean = false,
     ): Boolean {
         if (packageName == SELF_PACKAGE) return false
         if (isGroupSummary) return false
         if (isOngoing && !isCall) return false
-        if (isSecret || isSensitive) return false
+        if (isSecret) return false
         if (text.contains(SENSITIVE_HIDDEN_PLACEHOLDER, ignoreCase = true)) return false
         if (title.isBlank() && text.isBlank() && !isCall) return false
         return true

@@ -65,6 +65,10 @@ class EcoSyncNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        onNotificationPosted(sbn, null)
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         if (sbn == null) return
         val service = NotificationBridgeBus.serviceRef?.get() ?: return
         if (!service.isNotificationMirroringEnabled()) return
@@ -78,9 +82,11 @@ class EcoSyncNotificationListener : NotificationListenerService() {
         val isCall = notif.category == Notification.CATEGORY_CALL || isCallStyleNotification(extras)
         val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val isGroupSummary = (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
-        val isSecret = notif.visibility == Notification.VISIBILITY_SECRET
-        val isSensitive = extras.getBoolean("android.app.extra.SENSITIVE_CONTENT", false) ||
-            extras.getBoolean("android.sensitiveContent", false)
+        val rankingVisibility = rankingMap?.let { map ->
+            Ranking().takeIf { map.getRanking(sbn.key, it) }?.lockscreenVisibilityOverride
+        }
+        val isSecret = notif.visibility == Notification.VISIBILITY_SECRET ||
+            rankingVisibility == Notification.VISIBILITY_SECRET
 
         if (!NotificationSanitizer.shouldMirror(
                 packageName = sbn.packageName,
@@ -90,7 +96,6 @@ class EcoSyncNotificationListener : NotificationListenerService() {
                 title = rawTitle,
                 text = text,
                 isSecret = isSecret,
-                isSensitive = isSensitive,
             )
         ) {
             return
