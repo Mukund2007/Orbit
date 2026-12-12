@@ -49,7 +49,7 @@ Sent when a `device_control` command fails or requires an OS permission (such as
 ```
 
 ## 4. `wallpaper_sync` (Android → Mac)
-Sent on connect (and when changed/picked) so Mac's companion preview displays the phone's real wallpaper.
+Sent on connect (and when picked via the Android system image picker) so Mac's companion preview displays the phone's wallpaper without requiring `MANAGE_EXTERNAL_STORAGE`.
 ```json
 {
   "imageBase64": "<jpeg-base64>",

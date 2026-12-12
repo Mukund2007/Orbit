@@ -1,6 +1,5 @@
 package com.ecosync.app.data
 
-import android.app.WallpaperManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -13,7 +12,6 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
-import android.os.Environment
 import android.util.Base64
 import com.ecosync.app.protocol.AppsListPayload
 import com.ecosync.app.protocol.BinaryChunkCodec
@@ -89,39 +87,7 @@ class DeviceControlManager(private val appContext: Context) {
     }
 
     fun readWallpaperSyncPayload(): WallpaperSyncPayload? {
-        // 1. Try system WallpaperManager (lockscreen first, then home screen) when permitted
-        val canReadSystemWallpaper = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else {
-            true
-        }
-        if (canReadSystemWallpaper) {
-            try {
-                val wm = WallpaperManager.getInstance(appContext)
-                for (flag in listOf(WallpaperManager.FLAG_LOCK, WallpaperManager.FLAG_SYSTEM)) {
-                    wm.getWallpaperFile(flag)?.use { pfd ->
-                        val bmp = decodeSampledBitmapFromFd(pfd.fileDescriptor)
-                        if (bmp != null) {
-                            return encodeBitmapToWallpaperPayload(bmp)
-                        }
-                    }
-                }
-                val drawable = wm.drawable
-                if (drawable != null && drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
-                    val w = min(drawable.intrinsicWidth, 360)
-                    val h = (drawable.intrinsicHeight * (w.toFloat() / drawable.intrinsicWidth)).roundToInt().coerceAtLeast(1)
-                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(bmp)
-                    drawable.setBounds(0, 0, w, h)
-                    drawable.draw(canvas)
-                    return encodeBitmapToWallpaperPayload(bmp)
-                }
-            } catch (_: SecurityException) {
-            } catch (_: Exception) {
-            }
-        }
-
-        // 2. Fallback to user-picked wallpaper stored locally in filesDir
+        // Wallpaper sync uses only the user-picked image stored locally in filesDir.
         val customFile = File(appContext.filesDir, "custom_wallpaper.jpg")
         if (customFile.exists()) {
             val bytes = customFile.readBytes()

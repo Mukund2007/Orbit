@@ -46,7 +46,7 @@ ecosync/
 
 ### Phase 4 — Device Controls, Battery, Wallpaper & Apps Grid
 - **Sound & Brightness:** Control Phone media volume, Mute, and Ringer Mode (`Normal` / `Vibrate` / `Silent`) from Mac; control Mac volume (`CoreAudio`), Mute, and display brightness (`DisplayServices` via `com.apple.backlightd` sandbox exception) from Android.
-- **Battery & Wallpaper:** Displays Phone battery % + charging bolt in the Mac menu bar pill and companion card; displays Mac battery % + charging status in the Android notification bar. Syncs the phone's wallpaper (`WallpaperManager` with `MANAGE_EXTERNAL_STORAGE` or image picker fallback) to Mac's phone preview card.
+- **Battery & Wallpaper:** Displays Phone battery % + charging bolt in the Mac menu bar pill and companion card; displays Mac battery % + charging status in the Android notification bar. Syncs the phone's wallpaper via the Android system image picker (no `MANAGE_EXTERNAL_STORAGE`) to Mac's phone preview card.
 - **Phone Apps Grid:** Syncs installed launcher apps (`apps_list` in 10-app batches) with search and remote `launch_app`.
 - **UI & Persistence:** Material 3 Dynamic Color UI on Android; split companion window, compact frosted-glass menu bar popover, and System Settings-style **Settings** panes on macOS; sync toggles and custom device names persist across disconnects and restarts.
 
