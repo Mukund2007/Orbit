@@ -1294,6 +1294,14 @@ struct MainCompanionView: View {
                         .toggleStyle(.switch)
                         .labelsHidden()
                 }
+                Divider()
+                HStack {
+                    Label("Show caller name and number", systemImage: "person.text.rectangle")
+                    Spacer()
+                    Toggle("", isOn: $appState.showCallerIdentity)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
             }
             .padding(16)
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))

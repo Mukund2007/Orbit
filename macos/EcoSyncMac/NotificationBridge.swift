@@ -179,6 +179,7 @@ final class NotificationBridge {
     var isEnabled: Bool = false
     var syncDismissals: Bool = true
     var hideMessageContent: Bool = true
+    var showCallerIdentity: Bool = true
     var mutedPackages: Set<String> = []
     private(set) var activeNotifications: [NotifPostPayload] = []
     private(set) var activeCall: NotifPostPayload?
@@ -205,7 +206,24 @@ final class NotificationBridge {
     }
 
     func displayPayload(for payload: NotifPostPayload) -> NotifPostPayload {
-        guard hideMessageContent, !payload.isCall else { return payload }
+        if payload.isCall {
+            guard !showCallerIdentity else { return payload }
+            return NotifPostPayload(
+                notifId: payload.notifId,
+                packageName: payload.packageName,
+                appName: payload.appName,
+                title: "Caller hidden",
+                text: "",
+                timestampMs: payload.timestampMs,
+                canReply: payload.canReply,
+                replyLabel: payload.replyLabel,
+                isCall: true,
+                callState: payload.callState,
+                callConnectedAtMs: payload.callConnectedAtMs,
+                callElapsedMs: payload.callElapsedMs
+            )
+        }
+        guard hideMessageContent else { return payload }
         return NotifPostPayload(
             notifId: payload.notifId,
             packageName: payload.packageName,
@@ -215,7 +233,7 @@ final class NotificationBridge {
             timestampMs: payload.timestampMs,
             canReply: payload.canReply,
             replyLabel: payload.replyLabel,
-            isCall: payload.isCall,
+            isCall: false,
             callState: payload.callState,
             callConnectedAtMs: payload.callConnectedAtMs,
             callElapsedMs: payload.callElapsedMs
@@ -258,6 +276,9 @@ final class NotificationBridge {
                 callAnchorMsByNotifId.removeValue(forKey: payload.notifId)
                 resolvedConnectedAtMs = nil
                 badge = "Dialing"
+            case "ending":
+                resolvedConnectedAtMs = callAnchorMsByNotifId[payload.notifId] ?? payload.callConnectedAtMs
+                badge = "Ending"
             default:
                 callAnchorMsByNotifId.removeValue(forKey: payload.notifId)
                 resolvedConnectedAtMs = nil
@@ -279,15 +300,16 @@ final class NotificationBridge {
                 callElapsedMs: payload.callElapsedMs
             )
             activeCall = normalizedCall
+            let displayedCall = displayPayload(for: normalizedCall)
             upsertHistory(
-                notifId: normalizedCall.notifId,
-                appName: normalizedCall.appName,
-                title: normalizedCall.title.isEmpty ? "Unknown Caller" : normalizedCall.title,
-                body: normalizedCall.text,
+                notifId: displayedCall.notifId,
+                appName: displayedCall.appName,
+                title: displayedCall.title.isEmpty ? "Unknown Caller" : displayedCall.title,
+                body: displayedCall.text,
                 isCall: true,
                 outcomeBadge: badge
             )
-            presenter.postNotification(normalizedCall)
+            presenter.postNotification(displayedCall)
             onUpdate?()
             return
         } else {

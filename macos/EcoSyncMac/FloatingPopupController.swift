@@ -4,14 +4,24 @@ import Observation
 
 @Observable
 @MainActor
-private final class FloatingCallBannerModel {
+final class FloatingCallBannerModel {
     var call: NotifPostPayload
     var statusMessage: String?
+    var showCallerIdentity: Bool
+    var fixedNowForTesting: Date?
     var onAction: (String) -> Void
 
-    init(call: NotifPostPayload, statusMessage: String? = nil, onAction: @escaping (String) -> Void) {
+    init(
+        call: NotifPostPayload,
+        statusMessage: String? = nil,
+        showCallerIdentity: Bool = true,
+        fixedNowForTesting: Date? = nil,
+        onAction: @escaping (String) -> Void
+    ) {
         self.call = call
         self.statusMessage = statusMessage
+        self.showCallerIdentity = showCallerIdentity
+        self.fixedNowForTesting = fixedNowForTesting
         self.onAction = onAction
     }
 }
@@ -23,13 +33,19 @@ final class FloatingPopupController {
     private var autoHideTask: Task<Void, Never>?
     private var callBannerModel: FloatingCallBannerModel?
 
-    func showCall(_ call: NotifPostPayload, statusMessage: String? = nil, onAction: @escaping (String) -> Void) {
+    func showCall(
+        _ call: NotifPostPayload,
+        statusMessage: String? = nil,
+        showCallerIdentity: Bool = true,
+        onAction: @escaping (String) -> Void
+    ) {
         autoHideTask?.cancel()
         let height: CGFloat = statusMessage == nil ? 114 : 134
         if let model = callBannerModel, let existing = panel,
            existing.contentViewController is NSHostingController<FloatingCallBannerView> {
             model.call = call
             model.statusMessage = statusMessage
+            model.showCallerIdentity = showCallerIdentity
             model.onAction = onAction
             let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
             let origin = NSPoint(
@@ -37,10 +53,16 @@ final class FloatingPopupController {
                 y: screenFrame.maxY - height - 16
             )
             existing.setFrame(NSRect(origin: origin, size: NSSize(width: 356, height: height)), display: true)
+            existing.contentViewController?.view.layoutSubtreeIfNeeded()
             existing.orderFrontRegardless()
             return
         }
-        let model = FloatingCallBannerModel(call: call, statusMessage: statusMessage, onAction: onAction)
+        let model = FloatingCallBannerModel(
+            call: call,
+            statusMessage: statusMessage,
+            showCallerIdentity: showCallerIdentity,
+            onAction: onAction
+        )
         callBannerModel = model
         present(rootView: FloatingCallBannerView(model: model), width: 356, height: height)
     }
@@ -81,6 +103,7 @@ final class FloatingPopupController {
 
     private func present<V: View>(rootView: V, width: CGFloat, height: CGFloat) {
         let hosting = NSHostingController(rootView: rootView)
+        hosting.view.autoresizingMask = [.width, .height]
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         let origin = NSPoint(
             x: screenFrame.maxX - width - 16,
@@ -126,7 +149,7 @@ enum CallDurationFormatter {
     }
 }
 
-private struct FloatingCallBannerView: View {
+struct FloatingCallBannerView: View {
     let model: FloatingCallBannerModel
 
     private var call: NotifPostPayload { model.call }
@@ -134,6 +157,16 @@ private struct FloatingCallBannerView: View {
     private var isDialing: Bool { call.callState == "dialing" }
     private var isConnecting: Bool { call.callState == "connecting" }
     private var isEnding: Bool { call.callState == "ending" }
+
+    var displayHeader: String { headerLabel }
+    var displayCallerName: String {
+        guard model.showCallerIdentity else { return "Caller hidden" }
+        return call.title.isEmpty ? "Unknown Caller" : call.title
+    }
+    func displayDurationText(at date: Date) -> String? {
+        guard let connectedAt = call.callConnectedAtMs, (isActive || isEnding) else { return nil }
+        return CallDurationFormatter.format(since: connectedAt, now: date)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -143,33 +176,43 @@ private struct FloatingCallBannerView: View {
                         .fill((isEnding ? Color.red : Color.green).opacity(0.18))
                         .frame(width: 42, height: 42)
                     Image(systemName: isActive ? "phone.fill" : (isDialing ? "phone.arrow.up.right.fill" : "phone.arrow.down.left.fill"))
-                        .foregroundStyle(isEnding ? .red : .green)
+                        .foregroundStyle(isEnding ? Color.red : Color.green)
                         .font(.title3)
                 }
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(headerLabel)
+                    Text(displayHeader)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Text(call.title.isEmpty ? "Unknown Caller" : call.title)
+                        .foregroundStyle(Color.secondary)
+                        .lineLimit(1)
+                    Text(displayCallerName)
                         .font(.headline)
+                        .foregroundStyle(Color.primary)
                         .lineLimit(1)
 
                     if let connectedAt = call.callConnectedAtMs, (isActive || isEnding) {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
+                        if let fixedNow = model.fixedNowForTesting {
+                            Text(CallDurationFormatter.format(since: connectedAt, now: fixedNow))
                                 .font(.subheadline.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(isEnding ? .red : .green)
+                                .foregroundStyle(isEnding ? Color.red : Color.green)
+                                .lineLimit(1)
+                        } else {
+                            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
+                                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(isEnding ? Color.red : Color.green)
+                                    .lineLimit(1)
+                            }
                         }
-                    } else if !call.text.isEmpty {
+                    } else if model.showCallerIdentity && !call.text.isEmpty {
                         Text(call.text)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                             .lineLimit(1)
                     }
                 }
-
-                Spacer(minLength: 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .layoutPriority(1)
 
                 if isActive || isDialing || isConnecting || isEnding {
                     Button {
@@ -217,6 +260,7 @@ private struct FloatingCallBannerView: View {
             }
         }
         .padding(14)
+        .frame(width: 356)
         .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -287,6 +331,7 @@ private struct FloatingNotificationBannerView: View {
             }
         }
         .padding(14)
+        .frame(width: 356)
         .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)

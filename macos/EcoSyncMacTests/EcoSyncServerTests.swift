@@ -3,6 +3,7 @@ import Network
 import Security
 import CryptoKit
 import CoreImage
+import SwiftUI
 @testable import EcoSyncMac
 
 private final class InMemoryCredentialStorage: CredentialStorage, @unchecked Sendable {
@@ -1284,6 +1285,97 @@ final class EcoSyncServerTests: XCTestCase {
         probe.cancel()
         try await Task.sleep(nanoseconds: 700_000_000)
         XCTAssertEqual(server.boundPort, targetPort)
+    }
+
+    @MainActor
+    func testCallHudRendersHeaderCallerAndTimerForRingingActiveAndEndingWithHideContentOnAndOff() throws {
+        final class SpyPresenter: NotificationPresenting {
+            var posted: [NotifPostPayload] = []
+            func requestAuthorizationIfNeeded() {}
+            func postNotification(_ notif: NotifPostPayload) { posted.append(notif) }
+            func removeNotification(notifId: String) {}
+            func removeAllMirrored() {}
+        }
+
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_065) // +65s => "01:05"
+        let connectedAtMs = Int64(1_700_000_000) * 1000
+
+        for hideContent in [true, false] {
+            let presenter = SpyPresenter()
+            let bridge = NotificationBridge(presenter: presenter, nowProvider: { fixedNow })
+            bridge.isEnabled = true
+            bridge.hideMessageContent = hideContent
+            bridge.showCallerIdentity = true
+
+            for state in ["ringing", "active", "ending"] {
+                let call = NotifPostPayload(
+                    notifId: "call-hud-\(state)-\(hideContent)",
+                    packageName: "com.samsung.android.incallui",
+                    appName: "Phone",
+                    title: "Alex Morgan",
+                    text: state == "ringing" ? "Incoming call" : "01:05",
+                    timestampMs: connectedAtMs,
+                    canReply: false,
+                    replyLabel: nil,
+                    isCall: true,
+                    callState: state,
+                    callConnectedAtMs: state == "ringing" ? nil : connectedAtMs,
+                    callElapsedMs: state == "ringing" ? nil : 65_000
+                )
+                bridge.handleInboundPost(call)
+                let activeCall = try XCTUnwrap(bridge.activeCall)
+                XCTAssertEqual(activeCall.title, "Alex Morgan")
+                XCTAssertEqual(bridge.history.first?.title, "Alex Morgan")
+                if state == "ringing" {
+                    XCTAssertEqual(presenter.posted.last?.title, "Alex Morgan")
+                }
+
+                let model = FloatingCallBannerModel(
+                    call: activeCall,
+                    statusMessage: nil,
+                    showCallerIdentity: bridge.showCallerIdentity,
+                    fixedNowForTesting: fixedNow,
+                    onAction: { _ in }
+                )
+                let view = FloatingCallBannerView(model: model)
+                XCTAssertEqual(view.displayCallerName, "Alex Morgan")
+                if state == "active" {
+                    XCTAssertEqual(view.displayHeader, "Active Call · Phone")
+                    XCTAssertEqual(view.displayDurationText(at: fixedNow), "01:05")
+                } else if state == "ending" {
+                    XCTAssertEqual(view.displayHeader, "Ending · Phone")
+                    XCTAssertEqual(view.displayDurationText(at: fixedNow), "01:05")
+                } else {
+                    XCTAssertEqual(view.displayHeader, "Incoming Call · Phone")
+                    XCTAssertNil(view.displayDurationText(at: fixedNow))
+                }
+
+                let renderer = ImageRenderer(content: view.background(Color.black))
+                renderer.scale = 1.0
+                let cgImage = try XCTUnwrap(renderer.cgImage)
+                XCTAssertGreaterThanOrEqual(cgImage.width, 356)
+                XCTAssertGreaterThanOrEqual(cgImage.height, 70)
+
+                // Verify middle text region (x in 80..<240) has rendered foreground pixels (not blank)
+                let data = try XCTUnwrap(cgImage.dataProvider?.data)
+                let ptr = CFDataGetBytePtr(data)!
+                let bytesPerRow = cgImage.bytesPerRow
+                let bpp = cgImage.bitsPerPixel / 8
+                var nonBlackMiddlePixels = 0
+                for y in 16..<(cgImage.height - 16) {
+                    for x in 80..<240 {
+                        let offset = y * bytesPerRow + x * bpp
+                        let r = ptr[offset]
+                        let g = ptr[offset + 1]
+                        let b = ptr[offset + 2]
+                        if r > 20 || g > 20 || b > 20 {
+                            nonBlackMiddlePixels += 1
+                        }
+                    }
+                }
+                XCTAssertGreaterThan(nonBlackMiddlePixels, 100, "Middle HUD region was blank for state=\(state) hideContent=\(hideContent)")
+            }
+        }
     }
 }
 

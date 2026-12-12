@@ -46,6 +46,7 @@ final class AppState {
         static let openAppOnNotifClick = "ecosync.openAppOnNotifClick"
         static let systemNotifMode = "ecosync.systemNotifMode"
         static let hideMessageContent = "ecosync.hideMessageContent"
+        static let showCallerIdentity = "ecosync.showCallerIdentity"
         static let callAlertMode = "ecosync.callAlertMode"
         static let ringForCalls = "ecosync.ringForCalls"
         static let mutedNotifPackages = "ecosync.mutedNotifPackages"
@@ -70,6 +71,13 @@ final class AppState {
         didSet {
             UserDefaults.standard.set(hideMessageContent, forKey: DefaultsKey.hideMessageContent)
             notificationBridge?.hideMessageContent = hideMessageContent
+        }
+    }
+
+    var showCallerIdentity: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.showCallerIdentity) as? Bool) ?? true {
+        didSet {
+            UserDefaults.standard.set(showCallerIdentity, forKey: DefaultsKey.showCallerIdentity)
+            notificationBridge?.showCallerIdentity = showCallerIdentity
         }
     }
 
@@ -248,6 +256,7 @@ final class AppState {
             notifBridge.syncDismissals = syncNotifDismissals
             notifBridge.mutedPackages = mutedNotifPackages
             notifBridge.hideMessageContent = hideMessageContent
+            notifBridge.showCallerIdentity = showCallerIdentity
             self.notificationBridge = notifBridge
 
             var serverConfig = EcoSyncServer.Configuration()
@@ -308,7 +317,11 @@ final class AppState {
                     notifBridge.handleInboundPost(payload)
                     if payload.isCall, let call = notifBridge.activeCall {
                         if self.callAlertMode == "popup" {
-                            self.floatingPopup.showCall(call, statusMessage: notifBridge.callStatusMessage) { action in
+                            self.floatingPopup.showCall(
+                                call,
+                                statusMessage: notifBridge.callStatusMessage,
+                                showCallerIdentity: self.showCallerIdentity
+                            ) { action in
                                 self.sendCallAction(notifId: call.notifId, action: action)
                             }
                         }
@@ -355,7 +368,11 @@ final class AppState {
                             }
                         }
                     } else if !result.ok, let current = notifBridge.activeCall {
-                        self.floatingPopup.showCall(current, statusMessage: notifBridge.callStatusMessage) { nextAction in
+                        self.floatingPopup.showCall(
+                            current,
+                            statusMessage: notifBridge.callStatusMessage,
+                            showCallerIdentity: self.showCallerIdentity
+                        ) { nextAction in
                             self.sendCallAction(notifId: current.notifId, action: nextAction)
                         }
                     }
@@ -555,7 +572,11 @@ final class AppState {
     func sendCallAction(notifId: String, action: String) {
         notificationBridge?.sendCallAction(notifId: notifId, action: action)
         if let updated = notificationBridge?.activeCall {
-            floatingPopup.showCall(updated, statusMessage: notificationBridge?.callStatusMessage) { nextAction in
+            floatingPopup.showCall(
+                updated,
+                statusMessage: notificationBridge?.callStatusMessage,
+                showCallerIdentity: showCallerIdentity
+            ) { nextAction in
                 self.sendCallAction(notifId: updated.notifId, action: nextAction)
             }
         }

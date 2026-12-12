@@ -155,6 +155,12 @@ class EcoSyncNotificationListener : NotificationListenerService() {
             callConnectedAtMs = callDetails?.connectedAtMs,
             callElapsedMs = callDetails?.elapsedMs,
         )
+        if (isCall) {
+            DiagnosticsLog.record(
+                "Call",
+                "Mirrored call state=${callDetails?.state} hasTitle=${displayTitle.isNotBlank()} elapsedMs=${callDetails?.elapsedMs ?: -1}",
+            )
+        }
         service.sendMirroredNotification(payload)
     }
 
