@@ -1,5 +1,7 @@
 package com.ecosync.app.diagnostics
 
+import android.util.Log
+import com.ecosync.app.BuildConfig
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -25,7 +27,11 @@ class DiagnosticsRingBuffer(private val maxEvents: Int = 200) {
         if (events.size >= maxEvents) {
             events.removeFirst()
         }
-        events.addLast(DiagnosticEvent(nowMs, formatted, category, message))
+        val event = DiagnosticEvent(nowMs, formatted, category, message)
+        events.addLast(event)
+        if (BuildConfig.DEBUG) {
+            runCatching { Log.d("EcoSync/Diag", event.formatLine()) }
+        }
         listeners.forEach { it() }
     }
 
