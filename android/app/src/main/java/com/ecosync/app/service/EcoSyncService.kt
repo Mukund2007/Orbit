@@ -160,6 +160,7 @@ class EcoSyncService : Service() {
     private var backoffAttempt = 0
     private var lastFailureWasRefused = false
     private var consecutiveSavedPortFailures = 0
+    private var lastSavedPortAttemptMs = 0L
     private var isStopping = false
     private var pendingQrPair: PairingQrPayload? = null
 
@@ -173,6 +174,7 @@ class EcoSyncService : Service() {
             if (changed) {
                 DiagnosticsLog.record("Net", "Wi-Fi available net=${network.networkHandle}; resetting backoff")
                 backoffAttempt = 0
+                lastSavedPortAttemptMs = 0L
                 if (store.loadPairedCredentials() != null && !isStopping) {
                     scheduleReconnect(immediate = true, reason = "network_available")
                 }
@@ -510,6 +512,7 @@ class EcoSyncService : Service() {
         nsdDiscovery.discoverMac(creds.macDeviceId, timeoutMs = 7_000L) { discovered ->
             if (isStopping) return@discoverMac
             val netId = activeWifiNetwork?.networkHandle?.toString() ?: "none"
+            val nowMs = System.currentTimeMillis()
             when (
                 val decision = ReconnectTargetPolicy.decide(
                     discovered = discovered,
@@ -517,6 +520,8 @@ class EcoSyncService : Service() {
                     savedPort = creds.port,
                     lastFailureWasRefused = lastFailureWasRefused,
                     consecutiveSavedPortFailures = consecutiveSavedPortFailures,
+                    nowMs = nowMs,
+                    lastSavedPortAttemptMs = lastSavedPortAttemptMs,
                 )
             ) {
                 is ReconnectTargetDecision.Connect -> {
@@ -524,12 +529,14 @@ class EcoSyncService : Service() {
                         DiagnosticsLog.record("Conn", "NSD resolved ${decision.host}:${decision.port} (net=$netId)")
                         consecutiveSavedPortFailures = 0
                         lastFailureWasRefused = false
+                        lastSavedPortAttemptMs = 0L
                         store.updateHostPort(decision.host, decision.port)
                     } else {
                         consecutiveSavedPortFailures += 1
+                        lastSavedPortAttemptMs = nowMs
                         DiagnosticsLog.record(
                             "Conn",
-                            "NSD timed out/empty; fallback #${consecutiveSavedPortFailures} to ${decision.host}:${decision.port} (net=$netId)",
+                            "NSD timed out/empty; probing saved ${decision.host}:${decision.port} (#$consecutiveSavedPortFailures, net=$netId)",
                         )
                     }
                     openWebSocket(
@@ -691,6 +698,7 @@ class EcoSyncService : Service() {
                     backoffAttempt = 0
                     lastFailureWasRefused = false
                     consecutiveSavedPortFailures = 0
+                    lastSavedPortAttemptMs = 0L
                     acquireWifiLock()
                     updateStatus(
                         phase = ConnectionPhase.CONNECTED,

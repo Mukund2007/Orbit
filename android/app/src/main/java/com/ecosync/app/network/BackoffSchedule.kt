@@ -18,17 +18,23 @@ sealed class ReconnectTargetDecision {
 }
 
 object ReconnectTargetPolicy {
+    const val DEFAULT_SAVED_PORT_PROBE_COOLDOWN_MS = 45_000L
+
     fun decide(
         discovered: DiscoveredHost?,
         savedHost: String,
         savedPort: Int,
         lastFailureWasRefused: Boolean,
         consecutiveSavedPortFailures: Int,
+        nowMs: Long,
+        lastSavedPortAttemptMs: Long,
+        probeCooldownMs: Long = DEFAULT_SAVED_PORT_PROBE_COOLDOWN_MS,
     ): ReconnectTargetDecision {
         if (discovered != null) {
             return ReconnectTargetDecision.Connect(discovered.host, discovered.port, fromNsd = true)
         }
-        if (lastFailureWasRefused || consecutiveSavedPortFailures >= 1) {
+        val needsSlowCooldown = lastFailureWasRefused || consecutiveSavedPortFailures >= 1
+        if (needsSlowCooldown && lastSavedPortAttemptMs > 0L && (nowMs - lastSavedPortAttemptMs) < probeCooldownMs) {
             return ReconnectTargetDecision.WaitForNsd
         }
         return ReconnectTargetDecision.Connect(savedHost, savedPort, fromNsd = false)

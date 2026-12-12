@@ -681,52 +681,79 @@ class EcoSyncSpikeTest {
     }
 
     @Test
-    fun reconnectTargetPolicyNeverRetriesSavedPortMoreThanOnceOrAfterRefusal() {
-        // 1. NSD result always wins and uses discovered host:port
-        val nsdDecision = com.ecosync.app.network.ReconnectTargetPolicy.decide(
+    fun reconnectTargetPolicyUsesNsdWhenAvailableAndProbesSavedPortSlowlyWhenBlocked() {
+        val baseTime = 1_000_000L
+
+        // 1. NSD never resolves, but saved address is valid -> connects on first attempt
+        val firstAttempt = com.ecosync.app.network.ReconnectTargetPolicy.decide(
+            discovered = null,
+            savedHost = "10.0.0.5",
+            savedPort = 8765,
+            lastFailureWasRefused = false,
+            consecutiveSavedPortFailures = 0,
+            nowMs = baseTime,
+            lastSavedPortAttemptMs = 0L,
+        )
+        assertEquals(
+            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.5", 8765, fromNsd = false),
+            firstAttempt,
+        )
+
+        // 2. Saved port refused, then NSD resolves a new port -> must use the new port immediately
+        val nsdNewPort = com.ecosync.app.network.ReconnectTargetPolicy.decide(
             discovered = com.ecosync.app.network.DiscoveredHost("10.0.0.5", 55555),
             savedHost = "10.0.0.5",
             savedPort = 8765,
             lastFailureWasRefused = true,
-            consecutiveSavedPortFailures = 2,
+            consecutiveSavedPortFailures = 1,
+            nowMs = baseTime + 2_000L,
+            lastSavedPortAttemptMs = baseTime,
         )
         assertEquals(
             com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.5", 55555, fromNsd = true),
-            nsdDecision,
+            nsdNewPort,
         )
 
-        // 2. First NSD timeout (no prior saved-port failure and not refused) allows 1 saved-port fallback
-        val firstFallback = com.ecosync.app.network.ReconnectTargetPolicy.decide(
-            discovered = null,
-            savedHost = "10.0.0.5",
-            savedPort = 8765,
-            lastFailureWasRefused = false,
-            consecutiveSavedPortFailures = 0,
-        )
-        assertEquals(
-            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.5", 8765, fromNsd = false),
-            firstFallback,
-        )
-
-        // 3. After 1 saved-port failure, NSD timeout must NOT retry saved port again
-        val secondFallback = com.ecosync.app.network.ReconnectTargetPolicy.decide(
-            discovered = null,
-            savedHost = "10.0.0.5",
-            savedPort = 8765,
-            lastFailureWasRefused = false,
-            consecutiveSavedPortFailures = 1,
-        )
-        assertEquals(com.ecosync.app.network.ReconnectTargetDecision.WaitForNsd, secondFallback)
-
-        // 4. After connection refused, NSD timeout must NOT retry saved port (even if savedFailures == 0)
-        val afterRefused = com.ecosync.app.network.ReconnectTargetPolicy.decide(
+        // 3. Saved port refused and NSD never resolves -> must wait during 45s cooldown, then probe again (never give up)
+        val withinCooldown = com.ecosync.app.network.ReconnectTargetPolicy.decide(
             discovered = null,
             savedHost = "10.0.0.5",
             savedPort = 8765,
             lastFailureWasRefused = true,
-            consecutiveSavedPortFailures = 0,
+            consecutiveSavedPortFailures = 1,
+            nowMs = baseTime + 15_000L,
+            lastSavedPortAttemptMs = baseTime,
         )
-        assertEquals(com.ecosync.app.network.ReconnectTargetDecision.WaitForNsd, afterRefused)
+        assertEquals(com.ecosync.app.network.ReconnectTargetDecision.WaitForNsd, withinCooldown)
+
+        val afterCooldown = com.ecosync.app.network.ReconnectTargetPolicy.decide(
+            discovered = null,
+            savedHost = "10.0.0.5",
+            savedPort = 8765,
+            lastFailureWasRefused = true,
+            consecutiveSavedPortFailures = 1,
+            nowMs = baseTime + 45_000L,
+            lastSavedPortAttemptMs = baseTime,
+        )
+        assertEquals(
+            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.5", 8765, fromNsd = false),
+            afterCooldown,
+        )
+
+        // And still prefers NSD even after multiple saved-port failures
+        val laterNsd = com.ecosync.app.network.ReconnectTargetPolicy.decide(
+            discovered = com.ecosync.app.network.DiscoveredHost("10.0.0.9", 8765),
+            savedHost = "10.0.0.5",
+            savedPort = 8765,
+            lastFailureWasRefused = true,
+            consecutiveSavedPortFailures = 4,
+            nowMs = baseTime + 50_000L,
+            lastSavedPortAttemptMs = baseTime + 45_000L,
+        )
+        assertEquals(
+            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.9", 8765, fromNsd = true),
+            laterNsd,
+        )
     }
 
     @Test
