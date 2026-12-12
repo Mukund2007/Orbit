@@ -13,7 +13,8 @@ enum ListenerRestartPolicy {
         pathSatisfied: Bool,
         listenerIsReady: Bool,
         previousAddresses: Set<String>,
-        currentAddresses: Set<String>
+        currentAddresses: Set<String>,
+        lastNonEmptyAddresses: Set<String>? = nil
     ) -> RestartDecision {
         if !listenerIsReady {
             return RestartDecision(shouldRestart: true, reason: "listener not ready")
@@ -21,8 +22,15 @@ enum ListenerRestartPolicy {
         if !pathSatisfied {
             return RestartDecision(shouldRestart: false, reason: "path unsatisfied and listener ready")
         }
-        if currentAddresses != previousAddresses {
+        if currentAddresses.isEmpty {
+            return RestartDecision(shouldRestart: false, reason: "no active Wi-Fi IPv4 addresses")
+        }
+        let baseline = lastNonEmptyAddresses ?? previousAddresses
+        if currentAddresses != baseline {
             return RestartDecision(shouldRestart: true, reason: "addresses changed")
+        }
+        if previousAddresses.isEmpty {
+            return RestartDecision(shouldRestart: false, reason: "rejoined with same Wi-Fi IPv4")
         }
         return RestartDecision(shouldRestart: false, reason: "addresses unchanged")
     }
@@ -62,6 +70,8 @@ final class EcoSyncServer: @unchecked Sendable {
     private var hasSeenInitialPath = false
     private var lastPathStatus: NWPath.Status = .unsatisfied
     private var lastWiFiIPv4Addresses: Set<String> = []
+    private var lastNonEmptyWiFiIPv4Addresses: Set<String> = []
+    private var hasInitializedBaseline = false
     private var lastWiFiIPv6Addresses: Set<String> = []
     private(set) var isListenerReady: Bool = false
     private var wakeObserver: NSObjectProtocol?
@@ -487,8 +497,12 @@ final class EcoSyncServer: @unchecked Sendable {
             let ifaceSummary = path.availableInterfaces.map { "\($0.name)(\(Self.interfaceTypeName($0.type)))" }.joined(separator: ",")
             if !self.hasSeenInitialPath {
                 self.hasSeenInitialPath = true
+                self.hasInitializedBaseline = true
                 self.lastPathStatus = path.status
                 self.lastWiFiIPv4Addresses = currentAddresses
+                if !currentAddresses.isEmpty {
+                    self.lastNonEmptyWiFiIPv4Addresses = currentAddresses
+                }
                 self.lastWiFiIPv6Addresses = currentIPv6
                 EcoSyncLogger.logPublic(
                     "Monitor",
@@ -550,16 +564,27 @@ final class EcoSyncServer: @unchecked Sendable {
         isConstrained: Bool = false,
         ipv6OnlyChanged: Bool = false
     ) {
+        if !hasInitializedBaseline {
+            hasInitializedBaseline = true
+            if !previousAddresses.isEmpty {
+                lastNonEmptyWiFiIPv4Addresses = previousAddresses
+            }
+        }
+        let baseline = lastNonEmptyWiFiIPv4Addresses
         let decision = ListenerRestartPolicy.evaluatePathUpdate(
             pathSatisfied: pathSatisfied,
             listenerIsReady: isListenerReady,
             previousAddresses: previousAddresses,
-            currentAddresses: currentAddresses
+            currentAddresses: currentAddresses,
+            lastNonEmptyAddresses: baseline
         )
+        if !currentAddresses.isEmpty {
+            lastNonEmptyWiFiIPv4Addresses = currentAddresses
+        }
         let ipv4Changed = previousAddresses != currentAddresses
         EcoSyncLogger.logPublic(
             "Monitor",
-            "trigger=path_monitor restart=\(decision.shouldRestart) reason=\(decision.reason) pathStatus=\(pathStatusDesc) interfaces=[\(interfacesDesc)] isExpensive=\(isExpensive) isConstrained=\(isConstrained) ipv4Before=\(previousAddresses.sorted()) ipv4After=\(currentAddresses.sorted()) ipv4Changed=\(ipv4Changed) ipv6Only=\(ipv6OnlyChanged) isListenerReady=\(isListenerReady)"
+            "trigger=path_monitor restart=\(decision.shouldRestart) reason=\(decision.reason) pathStatus=\(pathStatusDesc) interfaces=[\(interfacesDesc)] isExpensive=\(isExpensive) isConstrained=\(isConstrained) ipv4Before=\(previousAddresses.sorted()) ipv4After=\(currentAddresses.sorted()) ipv4Baseline=\(baseline.sorted()) ipv4Changed=\(ipv4Changed) ipv6Only=\(ipv6OnlyChanged) isListenerReady=\(isListenerReady)"
         )
         if decision.shouldRestart {
             restartListener(trigger: "path_monitor:\(decision.reason)")

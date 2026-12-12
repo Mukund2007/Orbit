@@ -1600,6 +1600,94 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertEqual(server.restartCount, initialCount + 1)
     }
 
+    func testPathUpdateToEmptyIPv4WhileSatisfiedDoesNotRestartListener() throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        server.evaluatePathForTesting(
+            pathSatisfied: true,
+            previousAddresses: ["10.78.254.141"],
+            currentAddresses: []
+        )
+        Thread.sleep(forTimeInterval: 0.15)
+        XCTAssertEqual(server.restartCount, 0)
+    }
+
+    func testDropAndRejoinWithSameIPv4DoesNotRestartListener() throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        server.evaluatePathForTesting(
+            pathSatisfied: false,
+            previousAddresses: ["10.78.254.141"],
+            currentAddresses: []
+        )
+        server.evaluatePathForTesting(
+            pathSatisfied: true,
+            previousAddresses: [],
+            currentAddresses: ["10.78.254.141"]
+        )
+        Thread.sleep(forTimeInterval: 0.15)
+        XCTAssertEqual(server.restartCount, 0)
+    }
+
+    func testDropAndRejoinWithDifferentIPv4RestartsListener() throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        server.evaluatePathForTesting(
+            pathSatisfied: false,
+            previousAddresses: ["10.78.254.141"],
+            currentAddresses: []
+        )
+        server.evaluatePathForTesting(
+            pathSatisfied: true,
+            previousAddresses: [],
+            currentAddresses: ["10.78.254.200"]
+        )
+        Thread.sleep(forTimeInterval: 0.15)
+        XCTAssertEqual(server.restartCount, 1)
+    }
+
     func testLogsNeverContainSecretsFingerprintsClipboardNotificationOrFileNames() async throws {
         let store = makeStore()
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ecosync-log-privacy-\(UUID().uuidString)")
