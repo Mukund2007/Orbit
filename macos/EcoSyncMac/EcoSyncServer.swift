@@ -394,7 +394,7 @@ final class EcoSyncServer: @unchecked Sendable {
 
     private func stopListenerLocked() {
         for session in activeConnections.values {
-            session.close()
+            session.sendErrorAndClose(code: "SERVER_RESTART", message: "Listener restarting")
         }
         activeConnections.removeAll()
         listener?.cancel()
@@ -492,8 +492,12 @@ final class EcoSyncServer: @unchecked Sendable {
             helloTimeout: config.helloTimeout,
             maxMessageBytes: config.maxMessageBytes,
             logInboundDetails: config.logInboundDetails,
-            onAuthenticated: { [weak self] deviceName in
-                self?.onConnectionStateChange?(true, deviceName)
+            onAuthenticated: { [weak self] deviceId, deviceName in
+                guard let self else { return }
+                for (otherId, otherSession) in self.activeConnections where otherSession.connection !== conn && otherSession.authenticatedDeviceId == deviceId {
+                    otherSession.sendErrorAndClose(code: "SUPERSEDED", message: "Replaced by newer session")
+                }
+                self.onConnectionStateChange?(true, deviceName)
             },
             onClipReceived: { [weak self] payload in
                 self?.onClipReceived?(payload)
@@ -553,7 +557,7 @@ private final class ClientSession {
     private let helloTimeout: TimeInterval
     private let maxMessageBytes: Int
     private let logInboundDetails: Bool
-    private let onAuthenticated: (String) -> Void
+    private let onAuthenticated: (String, String) -> Void
     private let onClipReceived: (ClipSetPayload) -> Void
     private let onNotifPost: (NotifPostPayload) -> Void
     private let onNotifDismiss: (NotifDismissPayload) -> Void
@@ -570,6 +574,7 @@ private final class ClientSession {
     private var idleTimer: DispatchSourceTimer?
     private var helloTimer: DispatchSourceTimer?
     private(set) var isAuthenticated = false
+    private(set) var authenticatedDeviceId: String?
     private var isClosed = false
 
     init(
@@ -581,7 +586,7 @@ private final class ClientSession {
         helloTimeout: TimeInterval,
         maxMessageBytes: Int,
         logInboundDetails: Bool,
-        onAuthenticated: @escaping (String) -> Void,
+        onAuthenticated: @escaping (String, String) -> Void,
         onClipReceived: @escaping (ClipSetPayload) -> Void,
         onNotifPost: @escaping (NotifPostPayload) -> Void,
         onNotifDismiss: @escaping (NotifDismissPayload) -> Void,
@@ -924,6 +929,7 @@ private final class ClientSession {
         switch pairingStore.handleHello(payload) {
         case .paired(let record, let issuedSecret):
             isAuthenticated = true
+            authenticatedDeviceId = payload.deviceId
             helloTimer?.cancel()
             helloTimer = nil
             let ok = Envelope(
@@ -937,10 +943,11 @@ private final class ClientSession {
                 )
             )
             sendEnvelope(ok)
-            onAuthenticated(record.deviceName)
+            onAuthenticated(payload.deviceId, record.deviceName)
 
         case .reconnected(let record):
             isAuthenticated = true
+            authenticatedDeviceId = payload.deviceId
             helloTimer?.cancel()
             helloTimer = nil
             let ok = Envelope(
@@ -954,10 +961,18 @@ private final class ClientSession {
                 )
             )
             sendEnvelope(ok)
-            onAuthenticated(record.deviceName)
+            onAuthenticated(payload.deviceId, record.deviceName)
 
         case .rejected(let code, let message):
             sendError(code: code, message: message, fatal: true)
+        }
+    }
+
+    func sendErrorAndClose(code: String, message: String) {
+        guard !isClosed else { return }
+        sendError(code: code, message: message, fatal: true)
+        queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.close()
         }
     }
 
