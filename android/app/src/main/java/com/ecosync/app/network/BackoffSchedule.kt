@@ -222,3 +222,68 @@ object ErrorActionPolicy {
         }
     }
 }
+
+/**
+ * Thread-safe single-flight coordinator for WebSocket connection startup and reconnects.
+ *
+ * Claims a connection slot before `activeSocket` is created/assigned so concurrent triggers
+ * (such as `onStartCommand` and `wifiCallback.onAvailable`) cannot both open a socket.
+ */
+class ConnectSingleFlightGuard {
+    private var inFlight: Boolean = false
+    private var generation: Long = 0L
+    private var attemptNetworkHandle: Long? = null
+
+    /**
+     * Claims the connect slot if no attempt is currently in flight or active, unless [preempt] is true.
+     *
+     * @return a non-zero generation token if this caller may proceed to open a socket, or null if skipped.
+     */
+    @Synchronized
+    fun tryBegin(
+        hasActiveSocket: Boolean,
+        networkHandle: Long? = null,
+        preempt: Boolean = false,
+    ): Long? {
+        if (!preempt && (inFlight || hasActiveSocket)) {
+            return null
+        }
+        inFlight = true
+        generation += 1L
+        attemptNetworkHandle = networkHandle
+        return generation
+    }
+
+    /**
+     * Returns true only when an in-flight attempt is bound to a different non-null network handle
+     * than [networkHandle], avoiding spurious preemption when startup and initial Wi-Fi attach race.
+     */
+    @Synchronized
+    fun shouldPreemptForNetwork(networkHandle: Long?): Boolean {
+        if (!inFlight) return false
+        return attemptNetworkHandle != null &&
+            networkHandle != null &&
+            attemptNetworkHandle != networkHandle
+    }
+
+    @Synchronized
+    fun isInFlight(): Boolean = inFlight
+
+    /**
+     * Releases the in-flight slot only if [attemptGeneration] still owns the active generation.
+     */
+    @Synchronized
+    fun release(attemptGeneration: Long) {
+        if (generation == attemptGeneration) {
+            inFlight = false
+            attemptNetworkHandle = null
+        }
+    }
+
+    @Synchronized
+    fun reset() {
+        generation += 1L
+        inFlight = false
+        attemptNetworkHandle = null
+    }
+}

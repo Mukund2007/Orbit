@@ -34,6 +34,7 @@ import com.ecosync.app.MainActivity
 import com.ecosync.app.data.ClipboardSyncHelper
 import com.ecosync.app.data.DeviceControlManager
 import com.ecosync.app.data.KeystoreCredentialStore
+import com.ecosync.app.network.ConnectSingleFlightGuard
 import com.ecosync.app.data.PairedMacCredentials
 import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.diagnostics.SocketFailureClassifier
@@ -153,6 +154,7 @@ class EcoSyncService : Service() {
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val heartbeat = HeartbeatTracker(pingIntervalMs = 15_000L, pongTimeoutMs = 10_000L)
 
+    @Volatile
     private var activeSocket: WebSocket? = null
     private var activeClient: OkHttpClient? = null
     private var pingFuture: ScheduledFuture<*>? = null
@@ -162,6 +164,8 @@ class EcoSyncService : Service() {
     @Volatile
     private var activeWifiNetwork: Network? = null
     private val retryState = ReconnectRetryState()
+    private val connectGuard = ConnectSingleFlightGuard()
+    private val socketLock = Any()
     private var outageStartMs = 0L
     private var lastNsdWindowStartMs = 0L
     @Volatile
@@ -177,7 +181,8 @@ class EcoSyncService : Service() {
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             val now = System.currentTimeMillis()
-            val changed = activeWifiNetwork != network
+            val prevNetwork = activeWifiNetwork
+            val changed = prevNetwork != network
             activeWifiNetwork = network
             val reset = retryState.onNetworkAvailable(network.networkHandle, now)
             if (changed || reset) {
@@ -185,7 +190,20 @@ class EcoSyncService : Service() {
                 outageStartMs = now
                 lastNsdWindowStartMs = 0L
                 if (store.loadPairedCredentials() != null && !isStopping) {
-                    scheduleReconnect(immediate = true, reason = "network_available")
+                    val networkSwitched = prevNetwork != null && changed
+                    val shouldPreempt = networkSwitched || connectGuard.shouldPreemptForNetwork(network.networkHandle)
+                    if (!shouldPreempt && (connectGuard.isInFlight() || activeSocket != null)) {
+                        DiagnosticsLog.record(
+                            "Conn",
+                            "Skipping duplicate connect (network_available): attempt already in flight or active for net=${network.networkHandle}",
+                        )
+                    } else {
+                        if (shouldPreempt) {
+                            closeActiveSocket(1001, "wifi_switched")
+                            connectGuard.reset()
+                        }
+                        scheduleReconnect(immediate = true, reason = "network_available")
+                    }
                 }
             }
         }
@@ -200,6 +218,7 @@ class EcoSyncService : Service() {
                 nsdDiscovery.stop()
                 isNsdRunning = false
                 closeActiveSocket(code = 1001, reason = "wifi_lost")
+                connectGuard.reset()
                 updateStatus(
                     phase = ConnectionPhase.DISCONNECTED,
                     detail = "Wi-Fi disconnected; waiting for network",
@@ -262,7 +281,7 @@ class EcoSyncService : Service() {
             return START_STICKY
         }
 
-        if (pendingQrPair == null && store.loadPairedCredentials() != null && activeSocket == null) {
+        if (pendingQrPair == null && store.loadPairedCredentials() != null && activeSocket == null && !connectGuard.isInFlight()) {
             connectWithDiscovery(isReconnect = true)
         }
         return START_STICKY
@@ -281,6 +300,7 @@ class EcoSyncService : Service() {
         unregisterCallStateCallback()
         unregisterAudioStateReceiver()
         closeActiveSocket(1000, "service_destroyed")
+        connectGuard.reset()
         releaseWifiLock()
         NotificationBridgeBus.serviceRef = null
         fileTransferManager.cancelAll()
@@ -302,6 +322,8 @@ class EcoSyncService : Service() {
     fun onPermissionGranted() {
         if (store.loadPairedCredentials() != null) {
             retryState.onConnectSuccess()
+            closeActiveSocket(1000, "permission_granted")
+            connectGuard.reset()
             connectWithDiscovery(isReconnect = true)
         } else {
             updateStatus(phase = ConnectionPhase.IDLE, detail = "Ready to pair")
@@ -329,6 +351,7 @@ class EcoSyncService : Service() {
             macName = qr.deviceName,
             pairToken = qr.pairToken,
             deviceSecret = null,
+            preempt = true,
         )
     }
 
@@ -347,12 +370,15 @@ class EcoSyncService : Service() {
         }
         retryState.onConnectSuccess()
         cancelTimers()
+        closeActiveSocket(1000, "manual_retry")
+        connectGuard.reset()
         connectWithDiscovery(isReconnect = true)
     }
 
     fun unpair() {
         DiagnosticsLog.record("Pair", "User requested unpair")
         cancelTimers()
+        connectGuard.reset()
         nsdDiscovery.stop()
         pendingQrPair = null
         val ws = activeSocket
@@ -516,6 +542,18 @@ class EcoSyncService : Service() {
             }
         }
 
+        val attemptGen = connectGuard.tryBegin(
+            hasActiveSocket = activeSocket != null,
+            networkHandle = activeWifiNetwork?.networkHandle,
+            preempt = false,
+        )
+        if (attemptGen == null) {
+            DiagnosticsLog.record("Conn", "Skipping duplicate connect: attempt already in flight or active")
+            return
+        }
+        reconnectFuture?.cancel(false)
+        reconnectFuture = null
+
         val nowMs = System.currentTimeMillis()
         if (outageStartMs == 0L) {
             outageStartMs = nowMs
@@ -531,6 +569,7 @@ class EcoSyncService : Service() {
             macName = creds.macDeviceName,
             pairToken = null,
             deviceSecret = creds.deviceSecret,
+            claimedGeneration = attemptGen,
         )
 
         // Run NSD in parallel under the battery-safe NSD policy (continuous first 60s, then 7s/min)
@@ -540,7 +579,9 @@ class EcoSyncService : Service() {
             val windowMs = NsdPolicy.windowDurationMs(outageDurationMs)
             nsdDiscovery.discoverMac(creds.macDeviceId, timeoutMs = windowMs) { discovered ->
                 isNsdRunning = false
-                if (isStopping || discovered == null) return@discoverMac
+                if (isStopping || discovered == null || pendingQrPair != null || store.loadPairedCredentials() == null) {
+                    return@discoverMac
+                }
                 store.updateHostPort(discovered.host, discovered.port)
                 val newTarget = "${discovered.host}:${discovered.port}"
                 if (_status.value.phase != ConnectionPhase.CONNECTED && currentAttemptTarget != newTarget) {
@@ -552,6 +593,7 @@ class EcoSyncService : Service() {
                         macName = creds.macDeviceName,
                         pairToken = null,
                         deviceSecret = creds.deviceSecret,
+                        preempt = true,
                     )
                 }
             }
@@ -565,103 +607,132 @@ class EcoSyncService : Service() {
         macName: String,
         pairToken: String?,
         deviceSecret: String?,
+        preempt: Boolean = false,
+        claimedGeneration: Long? = null,
     ) {
-        closeActiveSocket(1000, "reconnecting")
-        heartbeat.reset()
+        val attemptGen = claimedGeneration ?: connectGuard.tryBegin(
+            hasActiveSocket = activeSocket != null,
+            networkHandle = activeWifiNetwork?.networkHandle,
+            preempt = preempt,
+        ) ?: run {
+            DiagnosticsLog.record("Conn", "Skipping duplicate openWebSocket($host:$port): attempt already in flight or active")
+            return
+        }
 
         val target = "$host:$port"
-        currentAttemptTarget = target
         val netId = activeWifiNetwork?.networkHandle?.toString() ?: "none"
         val connectTimeoutMs = retryState.nextConnectTimeoutMs(
             nowMs = System.currentTimeMillis(),
             isInitialQrPair = pairToken != null,
         )
-        updateStatus(ConnectionPhase.CONNECTING, "Connecting to $target", macName)
-        DiagnosticsLog.record("WS", "Connecting to wss://$target (net=$netId, timeout=${connectTimeoutMs}ms)")
 
-        val trustManager = PinnedFingerprintTrustManager(fingerprint) {
-            DiagnosticsLog.record("TLS", "Pinned leaf cert verified")
-            updateStatus(ConnectionPhase.PINNED_TLS_OK, "Pinned TLS verified for $target", macName)
-        }
-        val sslFactory = createBoundSslSocketFactory(trustManager, activeWifiNetwork)
+        try {
+            synchronized(socketLock) {
+                closeActiveSocket(1000, "reconnecting")
+                heartbeat.reset()
+                currentAttemptTarget = target
+                updateStatus(ConnectionPhase.CONNECTING, "Connecting to $target", macName)
+                DiagnosticsLog.record("WS", "Connecting to wss://$target (net=$netId, timeout=${connectTimeoutMs}ms)")
 
-        val clientBuilder = OkHttpClient.Builder()
-            .sslSocketFactory(sslFactory, trustManager)
-            .hostnameVerifier(PinnedFingerprintTrustManager.pinnedHostnameVerifier)
-            .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-
-        activeWifiNetwork?.let { wifiNet ->
-            clientBuilder.socketFactory(wifiNet.socketFactory)
-        }
-
-        val client = clientBuilder.build()
-        activeClient = client
-
-        val request = Request.Builder().url("wss://$target").build()
-        val androidId = store.getOrCreateAndroidDeviceId()
-        val systemName = try {
-            android.provider.Settings.Global.getString(
-                contentResolver,
-                android.provider.Settings.Global.DEVICE_NAME,
-            )?.trim()?.takeIf { it.isNotEmpty() }
-        } catch (_: Exception) {
-            null
-        }
-        val androidName = systemName ?: Build.MODEL ?: "Android Device"
-
-        activeSocket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                val hello = EnvelopeBuilder.buildHello(
-                    deviceId = androidId,
-                    deviceName = androidName,
-                    appVersion = "0.1.0",
-                    pairToken = pairToken,
-                    deviceSecret = deviceSecret,
-                )
-                EcoSyncLogger.logEnvelope("SEND", "hello", if (pairToken != null) "initial" else "reconnect")
-                DiagnosticsLog.record("WS", "Connected; sent hello")
-                webSocket.send(hello)
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                handleInboundMessage(webSocket, text, host, port, fingerprint, androidId)
-            }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                fileTransferManager.handleBinaryChunk(bytes.toByteArray())
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                DiagnosticsLog.record("WS", "Closing code=$code reason=$reason")
-                webSocket.close(code, reason)
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (activeSocket !== webSocket) return
-                DiagnosticsLog.record("WS", "Closed [class=closed] code=$code reason=$reason target=$target net=$netId")
-                handleDisconnect("Closed ($code)")
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (activeSocket !== webSocket) return
-                if ((t is SocketTimeoutException || !hasLocalNetworkPermission()) && !hasLocalNetworkPermission()) {
-                    DiagnosticsLog.record("Perm", "Socket failure with ACCESS_LOCAL_NETWORK missing")
-                    cancelTimers()
-                    releaseWifiLock()
-                    updateStatus(
-                        phase = ConnectionPhase.PERMISSION_MISSING,
-                        detail = "Local Network permission missing or revoked",
-                        pairedMacName = store.loadPairedCredentials()?.macDeviceName,
-                    )
-                    return
+                val trustManager = PinnedFingerprintTrustManager(fingerprint) {
+                    DiagnosticsLog.record("TLS", "Pinned leaf cert verified")
+                    updateStatus(ConnectionPhase.PINNED_TLS_OK, "Pinned TLS verified for $target", macName)
                 }
-                val failureClass = SocketFailureClassifier.classify(t)
-                val causes = SocketFailureClassifier.describeCauseChain(t)
-                DiagnosticsLog.record("WS", "Failure [class=$failureClass] target=$target net=$netId causes=$causes")
-                handleDisconnect("$failureClass: ${t.message ?: t.javaClass.simpleName}", failureClass = failureClass)
+                val sslFactory = createBoundSslSocketFactory(trustManager, activeWifiNetwork)
+
+                val clientBuilder = OkHttpClient.Builder()
+                    .sslSocketFactory(sslFactory, trustManager)
+                    .hostnameVerifier(PinnedFingerprintTrustManager.pinnedHostnameVerifier)
+                    .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+                    .readTimeout(0, TimeUnit.MILLISECONDS)
+
+                activeWifiNetwork?.let { wifiNet ->
+                    clientBuilder.socketFactory(wifiNet.socketFactory)
+                }
+
+                val client = clientBuilder.build()
+                activeClient = client
+
+                val request = Request.Builder().url("wss://$target").build()
+                val androidId = store.getOrCreateAndroidDeviceId()
+                val systemName = try {
+                    android.provider.Settings.Global.getString(
+                        contentResolver,
+                        android.provider.Settings.Global.DEVICE_NAME,
+                    )?.trim()?.takeIf { it.isNotEmpty() }
+                } catch (_: Exception) {
+                    null
+                }
+                val androidName = systemName ?: Build.MODEL ?: "Android Device"
+
+                activeSocket = client.newWebSocket(request, object : WebSocketListener() {
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        val hello = EnvelopeBuilder.buildHello(
+                            deviceId = androidId,
+                            deviceName = androidName,
+                            appVersion = "0.1.0",
+                            pairToken = pairToken,
+                            deviceSecret = deviceSecret,
+                        )
+                        EcoSyncLogger.logEnvelope("SEND", "hello", if (pairToken != null) "initial" else "reconnect")
+                        DiagnosticsLog.record("WS", "Connected; sent hello")
+                        webSocket.send(hello)
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        handleInboundMessage(webSocket, text, host, port, fingerprint, androidId, attemptGen)
+                    }
+
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        fileTransferManager.handleBinaryChunk(bytes.toByteArray())
+                    }
+
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        DiagnosticsLog.record("WS", "Closing code=$code reason=$reason")
+                        webSocket.close(code, reason)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        if (activeSocket !== webSocket) return
+                        DiagnosticsLog.record("WS", "Closed [class=closed] code=$code reason=$reason target=$target net=$netId")
+                        handleDisconnect("Closed ($code)", attemptGeneration = attemptGen)
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        if (activeSocket !== webSocket) return
+                        if ((t is SocketTimeoutException || !hasLocalNetworkPermission()) && !hasLocalNetworkPermission()) {
+                            DiagnosticsLog.record("Perm", "Socket failure with ACCESS_LOCAL_NETWORK missing")
+                            cancelTimers()
+                            closeActiveSocket(1000, "permission_missing")
+                            connectGuard.reset()
+                            releaseWifiLock()
+                            updateStatus(
+                                phase = ConnectionPhase.PERMISSION_MISSING,
+                                detail = "Local Network permission missing or revoked",
+                                pairedMacName = store.loadPairedCredentials()?.macDeviceName,
+                            )
+                            return
+                        }
+                        val failureClass = SocketFailureClassifier.classify(t)
+                        val causes = SocketFailureClassifier.describeCauseChain(t)
+                        DiagnosticsLog.record("WS", "Failure [class=$failureClass] target=$target net=$netId causes=$causes")
+                        handleDisconnect(
+                            "$failureClass: ${t.message ?: t.javaClass.simpleName}",
+                            failureClass = failureClass,
+                            attemptGeneration = attemptGen,
+                        )
+                    }
+                })
             }
-        })
+        } catch (t: Throwable) {
+            val failureClass = SocketFailureClassifier.classify(t)
+            DiagnosticsLog.record("WS", "Failed to start socket [class=$failureClass] target=$target: ${t.message}")
+            handleDisconnect(
+                "$failureClass: ${t.message ?: t.javaClass.simpleName}",
+                failureClass = failureClass,
+                attemptGeneration = attemptGen,
+            )
+        }
     }
 
     private fun handleInboundMessage(
@@ -671,6 +742,7 @@ class EcoSyncService : Service() {
         port: Int,
         fingerprint: String,
         androidId: String,
+        attemptGeneration: Long,
     ) {
         if (activeSocket !== webSocket) return
         try {
@@ -700,6 +772,7 @@ class EcoSyncService : Service() {
                         DiagnosticsLog.record("Pair", "Reconnect pair_ok from ${pairOk.deviceName} ($host:$port)")
                     }
                     retryState.onConnectSuccess()
+                    connectGuard.release(attemptGeneration)
                     outageStartMs = 0L
                     lastNsdWindowStartMs = 0L
                     nsdDiscovery.stop()
@@ -745,6 +818,7 @@ class EcoSyncService : Service() {
                     store.clearPairedCredentials()
                     cancelTimers()
                     closeActiveSocket(1000, "remote_unpair")
+                    connectGuard.reset()
                     releaseWifiLock()
                     updateStatus(ConnectionPhase.IDLE, "Unpaired by Mac", pairedMacName = null)
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -764,6 +838,7 @@ class EcoSyncService : Service() {
                             store.clearPairedCredentials()
                             cancelTimers()
                             closeActiveSocket(1002, err.code)
+                            connectGuard.reset()
                             releaseWifiLock()
                             updateStatus(ConnectionPhase.ERROR, "Unauthorized: pairing revoked by Mac", null)
                         }
@@ -771,6 +846,7 @@ class EcoSyncService : Service() {
                         is ErrorRecoveryAction.StopWithFatalMessage -> {
                             cancelTimers()
                             closeActiveSocket(1002, err.code)
+                            connectGuard.reset()
                             releaseWifiLock()
                             updateStatus(
                                 ConnectionPhase.ERROR,
@@ -782,6 +858,7 @@ class EcoSyncService : Service() {
                         is ErrorRecoveryAction.Reconnect -> {
                             cancelTimers()
                             closeActiveSocket(1002, err.code)
+                            connectGuard.release(attemptGeneration)
                             releaseWifiLock()
                             scheduleReconnect(
                                 immediate = false,
@@ -955,10 +1032,21 @@ class EcoSyncService : Service() {
         )
     }
 
-    private fun handleDisconnect(reason: String, failureClass: String = "other") {
+    private fun handleDisconnect(
+        reason: String,
+        failureClass: String = "other",
+        attemptGeneration: Long? = null,
+    ) {
         pingFuture?.cancel(false)
         pongTimeoutFuture?.cancel(false)
-        activeSocket = null
+        synchronized(socketLock) {
+            activeSocket = null
+        }
+        if (attemptGeneration != null) {
+            connectGuard.release(attemptGeneration)
+        } else {
+            connectGuard.reset()
+        }
         releaseWifiLock()
 
         val creds = store.loadPairedCredentials()
@@ -976,7 +1064,7 @@ class EcoSyncService : Service() {
         failureClass: String = "other",
         overrideDelayMs: Long? = null,
     ) {
-        if (isStopping) return
+        if (isStopping || connectGuard.isInFlight() || activeSocket != null) return
         reconnectFuture?.cancel(false)
         val (attempt, delayMs) = if (immediate) {
             retryState.backoffAttempt to 0L
@@ -1144,15 +1232,17 @@ class EcoSyncService : Service() {
     }
 
     private fun closeActiveSocket(code: Int, reason: String) {
-        activeSocket?.let { ws ->
-            activeSocket = null
-            try {
-                ws.close(code, reason)
-            } catch (_: Exception) {
+        synchronized(socketLock) {
+            activeSocket?.let { ws ->
+                activeSocket = null
+                try {
+                    ws.close(code, reason)
+                } catch (_: Exception) {
+                }
             }
+            activeClient?.dispatcher?.executorService?.shutdown()
+            activeClient = null
         }
-        activeClient?.dispatcher?.executorService?.shutdown()
-        activeClient = null
     }
 
     private fun cancelTimers() {

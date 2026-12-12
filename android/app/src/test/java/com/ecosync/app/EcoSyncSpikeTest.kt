@@ -5,6 +5,7 @@ import com.ecosync.app.data.DeviceControlMapper
 import com.ecosync.app.diagnostics.DiagnosticsRingBuffer
 import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
+import com.ecosync.app.network.ConnectSingleFlightGuard
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdMatcher
 import com.ecosync.app.protocol.BinaryChunkCodec
@@ -45,6 +46,12 @@ import java.security.PublicKey
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.Date
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import javax.security.auth.x500.X500Principal
 
 class EcoSyncSpikeTest {
@@ -1068,6 +1075,118 @@ class EcoSyncSpikeTest {
         val (freshAttempt, freshDelay) = state.recordFailureAndNextDelayMs("timeout", secondOutageStart + 307_000L)
         assertEquals(1, freshAttempt)
         assertEquals(1_000L, freshDelay)
+    }
+
+    @Test
+    fun singleFlightGuardAllowsOnlyOneConnectWhenServiceStartAndWifiAvailableRaceBeforeActiveSocketAssigned() {
+        val guard = ConnectSingleFlightGuard()
+        val hasActiveSocket = AtomicBoolean(false)
+        val socketOpenCount = AtomicInteger(0)
+        val firstEnteredBeforeSocketAssigned = CountDownLatch(1)
+        val allowSocketAssign = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
+
+        try {
+            // Simulate onStartCommand claiming connect BEFORE activeSocket is assigned
+            val startFuture = executor.submit {
+                val gen = guard.tryBegin(
+                    hasActiveSocket = hasActiveSocket.get(),
+                    networkHandle = 100L,
+                    preempt = false,
+                )
+                if (gen != null) {
+                    firstEnteredBeforeSocketAssigned.countDown()
+                    assertTrue(allowSocketAssign.await(2, TimeUnit.SECONDS))
+                    socketOpenCount.incrementAndGet()
+                    hasActiveSocket.set(true)
+                }
+            }
+
+            assertTrue(firstEnteredBeforeSocketAssigned.await(2, TimeUnit.SECONDS))
+            // activeSocket is STILL null here while openWebSocket is setting up TLS/OkHttpClient
+            assertFalse(hasActiveSocket.get())
+
+            // Simulate wifiCallback.onAvailable firing concurrently on ConnectivityThread / scheduler
+            val wifiAvailableFuture = executor.submit {
+                assertFalse(guard.shouldPreemptForNetwork(100L))
+                val gen = guard.tryBegin(
+                    hasActiveSocket = hasActiveSocket.get(),
+                    networkHandle = 100L,
+                    preempt = false,
+                )
+                if (gen != null) {
+                    socketOpenCount.incrementAndGet()
+                    hasActiveSocket.set(true)
+                }
+            }
+
+            wifiAvailableFuture.get(2, TimeUnit.SECONDS)
+            allowSocketAssign.countDown()
+            startFuture.get(2, TimeUnit.SECONDS)
+            assertEquals(1, socketOpenCount.get())
+
+            // Also stress-test simultaneous CyclicBarrier starts (both firing together before activeSocket is set)
+            repeat(25) {
+                val cycleGuard = ConnectSingleFlightGuard()
+                val cycleSocket = AtomicBoolean(false)
+                val cycleOpens = AtomicInteger(0)
+                val barrier = CyclicBarrier(2)
+
+                val f1 = executor.submit {
+                    barrier.await(2, TimeUnit.SECONDS)
+                    if (cycleGuard.tryBegin(hasActiveSocket = cycleSocket.get(), networkHandle = 100L) != null) {
+                        Thread.sleep(2)
+                        cycleOpens.incrementAndGet()
+                        cycleSocket.set(true)
+                    }
+                }
+                val f2 = executor.submit {
+                    barrier.await(2, TimeUnit.SECONDS)
+                    if (cycleGuard.tryBegin(hasActiveSocket = cycleSocket.get(), networkHandle = 100L) != null) {
+                        Thread.sleep(2)
+                        cycleOpens.incrementAndGet()
+                        cycleSocket.set(true)
+                    }
+                }
+                f1.get(2, TimeUnit.SECONDS)
+                f2.get(2, TimeUnit.SECONDS)
+                assertEquals(1, cycleOpens.get())
+            }
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun singleFlightGuardReleasesOnDisconnectAndProtectsNewerGenerationFromStaleRelease() {
+        val guard = ConnectSingleFlightGuard()
+        val gen1 = guard.tryBegin(hasActiveSocket = false, networkHandle = 100L)
+        assertEquals(1L, gen1)
+        assertTrue(guard.isInFlight())
+
+        // Same network cannot preempt while in-flight
+        assertFalse(guard.shouldPreemptForNetwork(100L))
+        assertEquals(null, guard.tryBegin(hasActiveSocket = false, networkHandle = 100L))
+
+        // Different network handle CAN preempt
+        assertTrue(guard.shouldPreemptForNetwork(200L))
+        val gen2 = guard.tryBegin(hasActiveSocket = false, networkHandle = 200L, preempt = true)
+        assertEquals(2L, gen2)
+
+        // Release from superseded generation gen1 must NOT clear gen2's in-flight state
+        guard.release(gen1!!)
+        assertTrue(guard.isInFlight())
+
+        // Releasing current generation gen2 opens the slot for next reconnect when activeSocket is null
+        guard.release(gen2!!)
+        assertFalse(guard.isInFlight())
+
+        // Even after inFlight=false (e.g. pair_ok), non-null activeSocket still blocks duplicate connect
+        assertEquals(null, guard.tryBegin(hasActiveSocket = true, networkHandle = 200L))
+
+        // Once activeSocket clears on disconnect, next connect succeeds
+        val gen3 = guard.tryBegin(hasActiveSocket = false, networkHandle = 200L)
+        assertEquals(3L, gen3)
     }
 }
 
