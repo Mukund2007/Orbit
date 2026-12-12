@@ -71,7 +71,7 @@ class DiagnosticsRingBuffer(
         }
 
         val retainedDiskLines = if (loadedLines.size > maxPersistedLines) {
-            val trimmed = loadedLines.takeLast(compactKeepLines.coerceAtMost(maxPersistedLines))
+            val trimmed = compactLinesPreservingAudit(loadedLines, compactKeepLines.coerceAtMost(maxPersistedLines))
             rewritePersistedFileLocked(file, trimmed)
             trimmed
         } else {
@@ -118,11 +118,8 @@ class DiagnosticsRingBuffer(
 
     @Synchronized
     fun clear() {
+        // Clear only the in-memory UI list; keep persisted audit/history lines on disk.
         events.clear()
-        persistFile?.let { file ->
-            runCatching { file.writeText("", Charsets.UTF_8) }
-        }
-        persistedLineCount = 0
         listeners.forEach { it() }
     }
 
@@ -167,13 +164,23 @@ class DiagnosticsRingBuffer(
             }
             persistedLineCount += 1
             if (persistedLineCount > maxPersistedLines) {
-                val lines = file.readLines(Charsets.UTF_8)
-                    .filter { it.isNotBlank() }
-                    .takeLast(compactKeepLines.coerceAtMost(maxPersistedLines))
+                val allLines = file.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
+                val lines = compactLinesPreservingAudit(allLines, compactKeepLines.coerceAtMost(maxPersistedLines))
                 rewritePersistedFileLocked(file, lines)
                 persistedLineCount = lines.size
             }
         }
+    }
+
+    private fun compactLinesPreservingAudit(lines: List<String>, targetCount: Int): List<String> {
+        if (lines.size <= targetCount) return lines
+        val auditIndices = lines.indices.filter { isCredentialClearAuditLine(lines[it]) }
+        val maxAuditKeep = minOf(auditIndices.size, (targetCount / 2).coerceAtLeast(1), 50)
+        val keptAuditIndexSet = auditIndices.takeLast(maxAuditKeep).toSet()
+        val remainingBudget = (targetCount - keptAuditIndexSet.size).coerceAtLeast(0)
+        val regularIndices = lines.indices.filter { it !in keptAuditIndexSet }.takeLast(remainingBudget).toSet()
+        val keptIndices = (keptAuditIndexSet + regularIndices).sorted()
+        return keptIndices.map { lines[it] }
     }
 
     private fun rewritePersistedFileLocked(file: File, lines: List<String>) {
@@ -181,6 +188,13 @@ class DiagnosticsRingBuffer(
             val content = if (lines.isEmpty()) "" else lines.joinToString("\n") + "\n"
             file.writeText(content, Charsets.UTF_8)
         }
+    }
+
+    companion object {
+        private const val CREDENTIAL_CLEAR_PREFIX = "Cleared paired credentials "
+
+        fun isCredentialClearAuditLine(line: String): Boolean =
+            line.contains("] [Pair] $CREDENTIAL_CLEAR_PREFIX")
     }
 }
 
@@ -216,9 +230,11 @@ object DiagnosticsLog {
         val normalizedReason = normalizeClearReason(reason)
         val safeCode = errorCode?.trim()?.takeIf { it.isNotEmpty() } ?: "none"
         val safeMsg = macMessage?.trim()?.takeIf { it.isNotEmpty() } ?: "none"
+        val tsFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+        val timestampText = tsFormat.format(Date(nowMs))
         targetBuffer.add(
             category = "Pair",
-            message = "Cleared paired credentials reason=$normalizedReason errorCode=$safeCode macMessage=$safeMsg",
+            message = "Cleared paired credentials at=$timestampText reason=$normalizedReason errorCode=$safeCode macMessage=$safeMsg",
             nowMs = nowMs,
         )
     }

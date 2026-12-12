@@ -1254,6 +1254,75 @@ class EcoSyncSpikeTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun diagnosticsClearEmptiesOnScreenOnlyAndPreservesCredentialAuditLinesOnDisk() {
+        val tempDir = java.nio.file.Files.createTempDirectory("ecosync_diag_clear_").toFile()
+        try {
+            val diagFile = java.io.File(tempDir, "ecosync_diagnostics.log")
+            val buf = DiagnosticsRingBuffer(maxEvents = 500, maxPersistedLines = 500, compactKeepLines = 450)
+            buf.attachFile(diagFile)
+
+            buf.add("Net", "Wi-Fi available net=974068305933", nowMs = 1_700_000_000_100L)
+            DiagnosticsLog.recordCredentialsClearedTo(
+                buf,
+                reason = "user_unpair",
+                nowMs = 1_700_000_000_200L,
+            )
+            DiagnosticsLog.recordCredentialsClearedTo(
+                buf,
+                reason = "error:UNAUTHORIZED",
+                errorCode = "UNAUTHORIZED",
+                macMessage = "Invalid deviceSecret",
+                nowMs = 1_700_000_000_300L,
+            )
+
+            // UI "Clear" button clears only the in-memory/on-screen list
+            buf.clear()
+            assertEquals(0, buf.snapshot().size)
+
+            // File retains the credential-clear audit lines (reason, errorCode, timestamp)
+            val afterClearLines = diagFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
+            assertEquals(3, afterClearLines.size)
+            assertTrue(
+                afterClearLines.any {
+                    it.contains("reason=user_unpair") && it.contains("errorCode=none") && it.contains("at=")
+                },
+            )
+            assertTrue(
+                afterClearLines.any {
+                    it.contains("reason=error:UNAUTHORIZED") &&
+                        it.contains("errorCode=UNAUTHORIZED") &&
+                        it.contains("macMessage=Invalid deviceSecret") &&
+                        it.contains("at=")
+                },
+            )
+
+            // Add 600 regular lines after Clear -> compaction preserves audit lines while capping <= 500
+            for (i in 1..600) {
+                buf.add("Ping", "Pong seq=$i", nowMs = 1_700_000_001_000L + i)
+            }
+            val postCompactionLines = diagFile.readLines(Charsets.UTF_8).filter { it.isNotBlank() }
+            assertTrue("Expected <= 500 lines, got ${postCompactionLines.size}", postCompactionLines.size <= 500)
+            assertTrue(postCompactionLines.any { it.contains("reason=user_unpair") && it.contains("at=") })
+            assertTrue(
+                postCompactionLines.any {
+                    it.contains("reason=error:UNAUTHORIZED") &&
+                        it.contains("errorCode=UNAUTHORIZED") &&
+                        it.contains("at=")
+                },
+            )
+
+            // Process restart / reinstall reloads preserved audit lines cleanly
+            val restarted = DiagnosticsRingBuffer(maxEvents = 500, maxPersistedLines = 500, compactKeepLines = 450)
+            restarted.attachFile(diagFile)
+            val restartedMessages = restarted.snapshot().map { it.message }
+            assertTrue(restartedMessages.any { it.contains("reason=user_unpair") })
+            assertTrue(restartedMessages.any { it.contains("reason=error:UNAUTHORIZED") && it.contains("errorCode=UNAUTHORIZED") })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
 
 private class FakeX509Certificate(private val derBytes: ByteArray) : X509Certificate() {
