@@ -13,6 +13,9 @@ final class EcoSyncServer: @unchecked Sendable {
         var enableSystemMonitors: Bool = true
         var enableBonjour: Bool = true
         var logInboundDetails: Bool = false
+        var restartDebounceInterval: TimeInterval = 0.5
+        var preferredPortRetryTimeout: TimeInterval = 10.0
+        var preferredPortRetryInterval: TimeInterval = 1.0
     }
 
     private let identity: SecIdentity
@@ -29,6 +32,9 @@ final class EcoSyncServer: @unchecked Sendable {
     private var lastPrimaryIPv4: String?
     private var wakeObserver: NSObjectProtocol?
     private var activeConnections: [ObjectIdentifier: ClientSession] = [:]
+    private var pendingRestartWorkItem: DispatchWorkItem?
+    private var pendingRetryWorkItem: DispatchWorkItem?
+    private var restartGeneration: Int = 0
 
     private let portLock = NSLock()
     private var _boundPort: UInt16 = 0
@@ -123,6 +129,11 @@ final class EcoSyncServer: @unchecked Sendable {
 
     func stop() {
         queue.sync {
+            restartGeneration += 1
+            pendingRestartWorkItem?.cancel()
+            pendingRestartWorkItem = nil
+            pendingRetryWorkItem?.cancel()
+            pendingRetryWorkItem = nil
             stopMonitorsLocked()
             stopListenerLocked()
         }
@@ -131,14 +142,75 @@ final class EcoSyncServer: @unchecked Sendable {
     func restartListener() {
         queue.async { [weak self] in
             guard let self else { return }
-            self.restartCount += 1
-            EcoSyncLogger.log("Server", "Restarting listener (count=\(self.restartCount), previousPort=\(self.boundPort))")
-            self.stopListenerLocked()
+            self.pendingRestartWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.pendingRestartWorkItem = nil
+                self.performRestartLocked()
+            }
+            self.pendingRestartWorkItem = item
+            if self.config.restartDebounceInterval <= 0 {
+                item.perform()
+            } else {
+                self.queue.asyncAfter(deadline: .now() + self.config.restartDebounceInterval, execute: item)
+            }
+        }
+    }
+
+    private func performRestartLocked() {
+        restartCount += 1
+        restartGeneration += 1
+        let generation = restartGeneration
+        pendingRetryWorkItem?.cancel()
+        pendingRetryWorkItem = nil
+        EcoSyncLogger.log("Server", "Restarting listener (count=\(restartCount), previousPort=\(boundPort))")
+        stopListenerLocked()
+        let deadline = Date().addingTimeInterval(config.preferredPortRetryTimeout)
+        startRestartBindLocked(deadline: deadline, attempt: 1, generation: generation)
+    }
+
+    private func startRestartBindLocked(deadline: Date, attempt: Int, generation: Int) {
+        guard generation == restartGeneration else { return }
+        if config.preferredPort == 0 {
             do {
-                try self.startListenerLocked(usePreferredPort: true, readySem: nil, onResult: nil)
+                try startListenerLocked(usePreferredPort: false, readySem: nil, onResult: nil)
             } catch {
                 EcoSyncLogger.log("Server", "Listener restart failed: \(error)")
             }
+            return
+        }
+
+        var handled = false
+        do {
+            try startListenerLocked(usePreferredPort: true, readySem: nil, onResult: { [weak self] err in
+                guard let self, !handled, generation == self.restartGeneration else { return }
+                handled = true
+                guard let err else { return }
+
+                if Date() < deadline {
+                    EcoSyncLogger.log(
+                        "Server",
+                        "Preferred port \(self.config.preferredPort) retry #\(attempt) failed (\(err)); retrying in \(self.config.preferredPortRetryInterval)s"
+                    )
+                    self.stopListenerLocked()
+                    let retryItem = DispatchWorkItem { [weak self] in
+                        guard let self else { return }
+                        self.pendingRetryWorkItem = nil
+                        self.startRestartBindLocked(deadline: deadline, attempt: attempt + 1, generation: generation)
+                    }
+                    self.pendingRetryWorkItem = retryItem
+                    self.queue.asyncAfter(deadline: .now() + self.config.preferredPortRetryInterval, execute: retryItem)
+                } else {
+                    EcoSyncLogger.log(
+                        "Server",
+                        "Preferred port \(self.config.preferredPort) unavailable after \(attempt) attempts; falling back to ephemeral port"
+                    )
+                    self.stopListenerLocked()
+                    try? self.startListenerLocked(usePreferredPort: false, readySem: nil, onResult: nil)
+                }
+            })
+        } catch {
+            EcoSyncLogger.log("Server", "Listener restart failed: \(error)")
         }
     }
 

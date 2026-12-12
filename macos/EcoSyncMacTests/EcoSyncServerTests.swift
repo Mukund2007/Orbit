@@ -235,7 +235,7 @@ final class EcoSyncServerTests: XCTestCase {
 
         let prevRestarts = server.restartCount
         server.simulatePathChangeForTesting()
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await Task.sleep(nanoseconds: 750_000_000)
         XCTAssertGreaterThan(server.restartCount, prevRestarts)
         XCTAssertGreaterThan(server.boundPort, 0)
 
@@ -1183,6 +1183,107 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "tel:+1234567890"))
         XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "https://example.com extra text"))
         XCTAssertNil(SharedLinkValidator.validatedHttpUrl(from: "https://"))
+    }
+
+    func testRestartListenerDebouncesMultipleRapidCalls() async throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0.35
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        server.restartListener()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        server.restartListener()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        server.restartListener()
+
+        try await Task.sleep(nanoseconds: 650_000_000)
+        XCTAssertEqual(server.restartCount, 1)
+        XCTAssertGreaterThan(server.boundPort, 0)
+    }
+
+    func testRestartListenerRetriesPreferredPortAndFallsBackWhenStillBusy() async throws {
+        let blocker = try NWListener(using: .tcp, on: .any)
+        blocker.newConnectionHandler = { _ in }
+        let readyExp = expectation(description: "blocker ready")
+        blocker.stateUpdateHandler = { state in
+            if case .ready = state { readyExp.fulfill() }
+        }
+        blocker.start(queue: .global())
+        await fulfillment(of: [readyExp], timeout: 3.0)
+        defer { blocker.cancel() }
+        let busyPort = blocker.port!.rawValue
+
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = busyPort
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0.05
+        config.preferredPortRetryTimeout = 0.35
+        config.preferredPortRetryInterval = 0.1
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        server.restartListener()
+        try await Task.sleep(nanoseconds: 800_000_000)
+        XCTAssertGreaterThan(server.boundPort, 0)
+        XCTAssertNotEqual(server.boundPort, busyPort)
+    }
+
+    func testRestartListenerRebindsPreferredPortWhenPortBecomesFreeDuringRetry() async throws {
+        let probe = try NWListener(using: .tcp, on: .any)
+        probe.newConnectionHandler = { _ in }
+        let probeReady = expectation(description: "probe ready")
+        probe.stateUpdateHandler = { state in
+            if case .ready = state { probeReady.fulfill() }
+        }
+        probe.start(queue: .global())
+        await fulfillment(of: [probeReady], timeout: 3.0)
+        let targetPort = probe.port!.rawValue
+
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = targetPort
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0.05
+        config.preferredPortRetryTimeout = 1.5
+        config.preferredPortRetryInterval = 0.15
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        // Trigger restart while probe still holds targetPort, then release probe mid-retry
+        server.restartListener()
+        try await Task.sleep(nanoseconds: 250_000_000)
+        probe.cancel()
+        try await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertEqual(server.boundPort, targetPort)
     }
 }
 
