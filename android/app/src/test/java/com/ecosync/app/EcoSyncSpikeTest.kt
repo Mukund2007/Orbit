@@ -681,6 +681,55 @@ class EcoSyncSpikeTest {
     }
 
     @Test
+    fun reconnectTargetPolicyNeverRetriesSavedPortMoreThanOnceOrAfterRefusal() {
+        // 1. NSD result always wins and uses discovered host:port
+        val nsdDecision = com.ecosync.app.network.ReconnectTargetPolicy.decide(
+            discovered = com.ecosync.app.network.DiscoveredHost("10.0.0.5", 55555),
+            savedHost = "10.0.0.5",
+            savedPort = 8765,
+            lastFailureWasRefused = true,
+            consecutiveSavedPortFailures = 2,
+        )
+        assertEquals(
+            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.5", 55555, fromNsd = true),
+            nsdDecision,
+        )
+
+        // 2. First NSD timeout (no prior saved-port failure and not refused) allows 1 saved-port fallback
+        val firstFallback = com.ecosync.app.network.ReconnectTargetPolicy.decide(
+            discovered = null,
+            savedHost = "10.0.0.5",
+            savedPort = 8765,
+            lastFailureWasRefused = false,
+            consecutiveSavedPortFailures = 0,
+        )
+        assertEquals(
+            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.5", 8765, fromNsd = false),
+            firstFallback,
+        )
+
+        // 3. After 1 saved-port failure, NSD timeout must NOT retry saved port again
+        val secondFallback = com.ecosync.app.network.ReconnectTargetPolicy.decide(
+            discovered = null,
+            savedHost = "10.0.0.5",
+            savedPort = 8765,
+            lastFailureWasRefused = false,
+            consecutiveSavedPortFailures = 1,
+        )
+        assertEquals(com.ecosync.app.network.ReconnectTargetDecision.WaitForNsd, secondFallback)
+
+        // 4. After connection refused, NSD timeout must NOT retry saved port (even if savedFailures == 0)
+        val afterRefused = com.ecosync.app.network.ReconnectTargetPolicy.decide(
+            discovered = null,
+            savedHost = "10.0.0.5",
+            savedPort = 8765,
+            lastFailureWasRefused = true,
+            consecutiveSavedPortFailures = 0,
+        )
+        assertEquals(com.ecosync.app.network.ReconnectTargetDecision.WaitForNsd, afterRefused)
+    }
+
+    @Test
     fun simulatedStalePortNsdTimeoutAndNetworkLossSequence() {
         // 1. Saved credentials point to stale port 8765 after Mac restarted on 54321
         var savedHost = "192.168.1.10"

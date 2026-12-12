@@ -11,3 +11,26 @@ object BackoffSchedule {
         return stepsMs[index]
     }
 }
+
+sealed class ReconnectTargetDecision {
+    data class Connect(val host: String, val port: Int, val fromNsd: Boolean) : ReconnectTargetDecision()
+    data object WaitForNsd : ReconnectTargetDecision()
+}
+
+object ReconnectTargetPolicy {
+    fun decide(
+        discovered: DiscoveredHost?,
+        savedHost: String,
+        savedPort: Int,
+        lastFailureWasRefused: Boolean,
+        consecutiveSavedPortFailures: Int,
+    ): ReconnectTargetDecision {
+        if (discovered != null) {
+            return ReconnectTargetDecision.Connect(discovered.host, discovered.port, fromNsd = true)
+        }
+        if (lastFailureWasRefused || consecutiveSavedPortFailures >= 1) {
+            return ReconnectTargetDecision.WaitForNsd
+        }
+        return ReconnectTargetDecision.Connect(savedHost, savedPort, fromNsd = false)
+    }
+}

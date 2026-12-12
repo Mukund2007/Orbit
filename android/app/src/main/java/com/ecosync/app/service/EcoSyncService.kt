@@ -40,6 +40,8 @@ import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdDiscovery
+import com.ecosync.app.network.ReconnectTargetDecision
+import com.ecosync.app.network.ReconnectTargetPolicy
 import com.ecosync.app.network.TransferProgress
 import com.ecosync.app.protocol.CallActionPayload
 import com.ecosync.app.protocol.ClipSetPayload
@@ -156,6 +158,8 @@ class EcoSyncService : Service() {
     @Volatile
     private var activeWifiNetwork: Network? = null
     private var backoffAttempt = 0
+    private var lastFailureWasRefused = false
+    private var consecutiveSavedPortFailures = 0
     private var isStopping = false
     private var pendingQrPair: PairingQrPayload? = null
 
@@ -179,6 +183,9 @@ class EcoSyncService : Service() {
             if (activeWifiNetwork == network) {
                 activeWifiNetwork = null
                 DiagnosticsLog.record("Net", "Wi-Fi lost net=${network.networkHandle}")
+                reconnectFuture?.cancel(false)
+                reconnectFuture = null
+                nsdDiscovery.stop()
                 closeActiveSocket(code = 1001, reason = "wifi_lost")
                 updateStatus(
                     phase = ConnectionPhase.DISCONNECTED,
@@ -485,31 +492,64 @@ class EcoSyncService : Service() {
             return
         }
 
+        if (activeWifiNetwork == null) {
+            val active = connectivityManager.activeNetwork
+            val caps = active?.let { connectivityManager.getNetworkCapabilities(it) }
+            if (active != null && caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                activeWifiNetwork = active
+                DiagnosticsLog.record("Net", "Recovered Wi-Fi net=${active.networkHandle} via activeNetwork")
+            }
+        }
+
         updateStatus(
             phase = ConnectionPhase.DISCOVERING,
             detail = "Resolving ${creds.macDeviceName} via mDNS…",
             pairedMacName = creds.macDeviceName,
         )
 
-        nsdDiscovery.discoverMac(creds.macDeviceId, timeoutMs = 3_500L) { discovered ->
+        nsdDiscovery.discoverMac(creds.macDeviceId, timeoutMs = 7_000L) { discovered ->
             if (isStopping) return@discoverMac
             val netId = activeWifiNetwork?.networkHandle?.toString() ?: "none"
-            val targetHost = discovered?.host ?: creds.host
-            val targetPort = discovered?.port ?: creds.port
-            if (discovered != null) {
-                DiagnosticsLog.record("Conn", "NSD resolved ${discovered.host}:${discovered.port} (net=$netId)")
-                store.updateHostPort(targetHost, targetPort)
-            } else {
-                DiagnosticsLog.record("Conn", "NSD timed out/empty; fallback to ${creds.host}:${creds.port} (net=$netId)")
+            when (
+                val decision = ReconnectTargetPolicy.decide(
+                    discovered = discovered,
+                    savedHost = creds.host,
+                    savedPort = creds.port,
+                    lastFailureWasRefused = lastFailureWasRefused,
+                    consecutiveSavedPortFailures = consecutiveSavedPortFailures,
+                )
+            ) {
+                is ReconnectTargetDecision.Connect -> {
+                    if (decision.fromNsd) {
+                        DiagnosticsLog.record("Conn", "NSD resolved ${decision.host}:${decision.port} (net=$netId)")
+                        consecutiveSavedPortFailures = 0
+                        lastFailureWasRefused = false
+                        store.updateHostPort(decision.host, decision.port)
+                    } else {
+                        consecutiveSavedPortFailures += 1
+                        DiagnosticsLog.record(
+                            "Conn",
+                            "NSD timed out/empty; fallback #${consecutiveSavedPortFailures} to ${decision.host}:${decision.port} (net=$netId)",
+                        )
+                    }
+                    openWebSocket(
+                        host = decision.host,
+                        port = decision.port,
+                        fingerprint = creds.certFingerprint,
+                        macName = creds.macDeviceName,
+                        pairToken = null,
+                        deviceSecret = creds.deviceSecret,
+                    )
+                }
+
+                ReconnectTargetDecision.WaitForNsd -> {
+                    DiagnosticsLog.record(
+                        "Conn",
+                        "Skipping stale saved port ${creds.host}:${creds.port} (refused=$lastFailureWasRefused, savedFails=$consecutiveSavedPortFailures); waiting for NSD",
+                    )
+                    scheduleReconnect(immediate = false, reason = "waiting_for_nsd")
+                }
             }
-            openWebSocket(
-                host = targetHost,
-                port = targetPort,
-                fingerprint = creds.certFingerprint,
-                macName = creds.macDeviceName,
-                pairToken = null,
-                deviceSecret = creds.deviceSecret,
-            )
         }
     }
 
@@ -607,6 +647,7 @@ class EcoSyncService : Service() {
                     return
                 }
                 val failureClass = SocketFailureClassifier.classify(t)
+                lastFailureWasRefused = (failureClass == "refused")
                 val msg = t.message ?: t.javaClass.simpleName
                 DiagnosticsLog.record("WS", "Failure [class=$failureClass] target=$target net=$netId err=$msg")
                 handleDisconnect("$failureClass: $msg")
@@ -648,6 +689,8 @@ class EcoSyncService : Service() {
                         DiagnosticsLog.record("Pair", "Reconnect pair_ok from ${pairOk.deviceName}")
                     }
                     backoffAttempt = 0
+                    lastFailureWasRefused = false
+                    consecutiveSavedPortFailures = 0
                     acquireWifiLock()
                     updateStatus(
                         phase = ConnectionPhase.CONNECTED,

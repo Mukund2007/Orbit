@@ -171,6 +171,7 @@ private fun EcoSyncAppScreen(
     var hasPhoneStatePerm by remember { mutableStateOf(checkPhoneStatePermission(activity)) }
     var hasContactsPerm by remember { mutableStateOf(checkContactsPermission(activity)) }
     var isBatteryExempt by remember { mutableStateOf(checkBatteryExemption(activity)) }
+    var isStandbyRestricted by remember { mutableStateOf(checkStandbyRestricted(activity)) }
     var qrError by remember { mutableStateOf<String?>(null) }
 
     val localNetLauncher = rememberLauncherForActivityResult(
@@ -228,6 +229,7 @@ private fun EcoSyncAppScreen(
                 hasPhoneStatePerm = checkPhoneStatePermission(activity)
                 hasContactsPerm = checkContactsPermission(activity)
                 isBatteryExempt = checkBatteryExemption(activity)
+                isStandbyRestricted = checkStandbyRestricted(activity)
                 if (hasLocalNetPerm && snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
                     service?.onPermissionGranted()
                 }
@@ -352,6 +354,7 @@ private fun EcoSyncAppScreen(
                         hasPhoneStatePerm = hasPhoneStatePerm,
                         hasContactsPerm = hasContactsPerm,
                         isBatteryExempt = isBatteryExempt,
+                        isStandbyRestricted = isStandbyRestricted,
                         onGrantPermission = { showLocalNetRationale = true },
                         onOpenAppSettings = { openAppSettings(activity) },
                         onOpenNotifListenerSettings = { openNotificationListenerSettings(activity) },
@@ -554,6 +557,7 @@ private fun StatusScreen(
     hasPhoneStatePerm: Boolean,
     hasContactsPerm: Boolean,
     isBatteryExempt: Boolean,
+    isStandbyRestricted: Boolean,
     onGrantPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onOpenNotifListenerSettings: () -> Unit,
@@ -703,6 +707,48 @@ private fun StatusScreen(
                         .padding(vertical = 8.dp),
                 ) {
                     Text("Set Companion Wallpaper")
+                }
+            }
+        }
+
+        // Battery / Standby Warning Card
+        if (!isBatteryExempt || isStandbyRestricted) {
+            OutlinedCard(
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Background Reliability Warning",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text(
+                        if (isStandbyRestricted) {
+                            "App standby bucket is RESTRICTED. Android may throttle background reconnects."
+                        } else {
+                            "Battery optimization is enabled. Set EcoSync to Unrestricted so reconnects survive sleep."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!isBatteryExempt) {
+                            Button(onClick = onRequestBatteryExemption) {
+                                Text("Allow Unrestricted")
+                            }
+                        }
+                        if (isStandbyRestricted) {
+                            OutlinedButton(onClick = onOpenAppSettings) {
+                                Text("Battery Settings")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1219,6 +1265,12 @@ private fun checkNotifPermission(context: Context): Boolean {
 private fun checkBatteryExemption(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
     return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun checkStandbyRestricted(context: Context): Boolean {
+    val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? android.app.usage.UsageStatsManager
+        ?: return false
+    return usm.appStandbyBucket == android.app.usage.UsageStatsManager.STANDBY_BUCKET_RESTRICTED
 }
 
 private fun checkNotificationListenerEnabled(context: Context): Boolean {
