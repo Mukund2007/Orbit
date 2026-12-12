@@ -348,8 +348,12 @@ final class EcoSyncServer: @unchecked Sendable {
                 "deviceId": pairingStore.macDeviceId,
                 "v": "\(EcoSyncProtocol.version)",
             ])
+            let asciiName = Self.asciiBonjourName(
+                from: pairingStore.macDeviceName,
+                fallbackId: pairingStore.macDeviceId
+            )
             newListener.service = NWListener.Service(
-                name: pairingStore.macDeviceName,
+                name: asciiName,
                 type: EcoSyncProtocol.bonjourServiceType,
                 txtRecord: txt
             )
@@ -450,6 +454,17 @@ final class EcoSyncServer: @unchecked Sendable {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
             self.wakeObserver = nil
         }
+    }
+
+    static func asciiBonjourName(from deviceName: String, fallbackId: String) -> String {
+        let normalized = deviceName
+            .replacingOccurrences(of: "’", with: "'")
+            .replacingOccurrences(of: "‘", with: "'")
+            .replacingOccurrences(of: "“", with: "\"")
+            .replacingOccurrences(of: "”", with: "\"")
+        let asciiOnly = String(normalized.unicodeScalars.filter { $0.isASCII && $0.value >= 0x20 })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return asciiOnly.isEmpty ? "EcoSync-\(fallbackId.prefix(8))" : asciiOnly
     }
 
     // MARK: - Connections

@@ -1377,6 +1377,17 @@ final class EcoSyncServerTests: XCTestCase {
             }
         }
     }
+
+    func testAsciiBonjourNameNormalizesCurlyApostrophe() {
+        XCTAssertEqual(
+            EcoSyncServer.asciiBonjourName(from: "mukund’s MacBook Air", fallbackId: "7b2f78b9"),
+            "mukund's MacBook Air"
+        )
+        XCTAssertEqual(
+            EcoSyncServer.asciiBonjourName(from: "   ", fallbackId: "7b2f78b9-1234"),
+            "EcoSync-7b2f78b9"
+        )
+    }
 }
 
 // MARK: - Test Loopback Client
