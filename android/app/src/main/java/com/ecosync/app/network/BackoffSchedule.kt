@@ -6,6 +6,27 @@ object BackoffSchedule {
     private val stepsMs = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, 16_000L, 30_000L)
     private val fastNetworkNotReadyStepsMs = longArrayOf(500L, 1_000L, 1_000L, 2_000L, 2_000L)
     const val FAST_NETWORK_NOT_READY_WINDOW_MS = 20_000L
+    const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000L
+    const val SAME_NETWORK_CONNECT_TIMEOUT_MS = 4_000L
+    const val SAME_NETWORK_FAST_CAP_MS = 10_000L
+    const val SAME_NETWORK_FAST_WINDOW_MS = 300_000L
+
+    fun isTimeoutOrUnreachable(failureClass: String?): Boolean =
+        failureClass == "timeout" || failureClass == "network_not_ready"
+
+    fun connectTimeoutMsForFailure(
+        lastFailureClass: String?,
+        sameWifiNetwork: Boolean,
+        continuousFailureMs: Long,
+    ): Long {
+        if (sameWifiNetwork &&
+            isTimeoutOrUnreachable(lastFailureClass) &&
+            continuousFailureMs in 0L until SAME_NETWORK_FAST_WINDOW_MS
+        ) {
+            return SAME_NETWORK_CONNECT_TIMEOUT_MS
+        }
+        return DEFAULT_CONNECT_TIMEOUT_MS
+    }
 
     fun delayMsForAttempt(attempt: Int): Long {
         if (attempt <= 0) return stepsMs[0]
@@ -17,13 +38,118 @@ object BackoffSchedule {
         attempt: Int,
         failureClass: String,
         msSinceNetworkAvailable: Long,
+        sameWifiNetwork: Boolean = false,
+        continuousFailureMs: Long = Long.MAX_VALUE,
     ): Long {
         if (failureClass == "network_not_ready" && msSinceNetworkAvailable in 0L until FAST_NETWORK_NOT_READY_WINDOW_MS) {
             if (attempt <= 0) return fastNetworkNotReadyStepsMs[0]
             val index = min(attempt - 1, fastNetworkNotReadyStepsMs.lastIndex)
             return fastNetworkNotReadyStepsMs[index]
         }
-        return delayMsForAttempt(attempt)
+        val baseDelay = delayMsForAttempt(attempt)
+        if (sameWifiNetwork &&
+            isTimeoutOrUnreachable(failureClass) &&
+            continuousFailureMs in 0L until SAME_NETWORK_FAST_WINDOW_MS
+        ) {
+            return min(baseDelay, SAME_NETWORK_FAST_CAP_MS)
+        }
+        return baseDelay
+    }
+}
+
+class ReconnectRetryState {
+    @Volatile
+    var currentNetworkHandle: Long? = null
+        private set
+
+    @Volatile
+    var networkAvailableAtMs: Long = 0L
+        private set
+
+    @Volatile
+    var continuousFailureStartMs: Long = 0L
+        private set
+
+    @Volatile
+    var backoffAttempt: Int = 0
+        private set
+
+    @Volatile
+    var lastFailureClass: String? = null
+        private set
+
+    @Synchronized
+    fun onNetworkAvailable(networkHandle: Long, nowMs: Long): Boolean {
+        val changed = currentNetworkHandle != networkHandle
+        currentNetworkHandle = networkHandle
+        if (changed) {
+            backoffAttempt = 0
+            continuousFailureStartMs = 0L
+            lastFailureClass = null
+            networkAvailableAtMs = nowMs
+        }
+        return changed
+    }
+
+    @Synchronized
+    fun onNetworkLost(networkHandle: Long) {
+        if (currentNetworkHandle == networkHandle) {
+            currentNetworkHandle = null
+            backoffAttempt = 0
+            continuousFailureStartMs = 0L
+            lastFailureClass = null
+            networkAvailableAtMs = 0L
+        }
+    }
+
+    @Synchronized
+    fun onConnectSuccess() {
+        backoffAttempt = 0
+        continuousFailureStartMs = 0L
+        lastFailureClass = null
+    }
+
+    @Synchronized
+    fun nextConnectTimeoutMs(nowMs: Long, isInitialQrPair: Boolean): Long {
+        if (isInitialQrPair || currentNetworkHandle == null || continuousFailureStartMs == 0L) {
+            return BackoffSchedule.DEFAULT_CONNECT_TIMEOUT_MS
+        }
+        val failureDurationMs = (nowMs - continuousFailureStartMs).coerceAtLeast(0L)
+        return BackoffSchedule.connectTimeoutMsForFailure(
+            lastFailureClass = lastFailureClass,
+            sameWifiNetwork = true,
+            continuousFailureMs = failureDurationMs,
+        )
+    }
+
+    @Synchronized
+    fun recordFailureAndNextDelayMs(
+        failureClass: String,
+        nowMs: Long,
+        overrideDelayMs: Long? = null,
+    ): Pair<Int, Long> {
+        if (continuousFailureStartMs == 0L) {
+            continuousFailureStartMs = nowMs
+        }
+        lastFailureClass = failureClass
+        if (overrideDelayMs != null) {
+            return backoffAttempt to overrideDelayMs
+        }
+        backoffAttempt += 1
+        val msSinceAvail = if (networkAvailableAtMs > 0L) {
+            nowMs - networkAvailableAtMs
+        } else {
+            Long.MAX_VALUE
+        }
+        val continuousFailureMs = (nowMs - continuousFailureStartMs).coerceAtLeast(0L)
+        val delayMs = BackoffSchedule.delayMsForFailure(
+            attempt = backoffAttempt,
+            failureClass = failureClass,
+            msSinceNetworkAvailable = msSinceAvail,
+            sameWifiNetwork = currentNetworkHandle != null,
+            continuousFailureMs = continuousFailureMs,
+        )
+        return backoffAttempt to delayMs
     }
 }
 

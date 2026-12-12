@@ -962,6 +962,113 @@ class EcoSyncSpikeTest {
             }
         }
     }
+
+    @Test
+    fun sameNetworkTimeoutAndUnreachableScheduleCapsAt10sWith4sTimeout() {
+        val state = com.ecosync.app.network.ReconnectRetryState()
+        val netId = 974068305933L
+        val t0 = 1_000_000L
+        assertTrue(state.onNetworkAvailable(netId, t0))
+        // Initial pre-failure connect keeps default 10s timeout
+        assertEquals(10_000L, state.nextConnectTimeoutMs(t0 + 100L, isInitialQrPair = false))
+
+        // Unchanged network timeouts stay fast-capped: 1s, 2s, 4s, 8s, 10s, 10s with 4s connect timeout
+        val expectedDelays = listOf(1_000L, 2_000L, 4_000L, 8_000L, 10_000L, 10_000L)
+        var now = t0 + 30_000L
+        for ((idx, expected) in expectedDelays.withIndex()) {
+            val (attempt, delay) = state.recordFailureAndNextDelayMs("timeout", now)
+            assertEquals(idx + 1, attempt)
+            assertEquals(expected, delay)
+            assertEquals(4_000L, state.nextConnectTimeoutMs(now + 1_000L, isInitialQrPair = false))
+            // Initial QR pair still gets full 10s timeout
+            assertEquals(10_000L, state.nextConnectTimeoutMs(now + 1_000L, isInitialQrPair = true))
+            now += 14_000L
+        }
+
+        // Same behavior for network_not_ready outside the initial 20s window
+        assertEquals(10_000L, BackoffSchedule.delayMsForFailure(6, "network_not_ready", 30_000L, sameWifiNetwork = true, continuousFailureMs = 120_000L))
+        // Non timeout/unreachable (e.g. refused) does NOT use 4s timeout or 10s cap
+        assertEquals(16_000L, BackoffSchedule.delayMsForFailure(5, "refused", 30_000L, sameWifiNetwork = true, continuousFailureMs = 60_000L))
+        assertEquals(10_000L, BackoffSchedule.connectTimeoutMsForFailure("refused", sameWifiNetwork = true, continuousFailureMs = 60_000L))
+    }
+
+    @Test
+    fun sameNetworkFastRetrySwitchesOverAfterFiveMinutesToNormalBackoff() {
+        val state = com.ecosync.app.network.ReconnectRetryState()
+        val netId = 1001L
+        val t0 = 5_000_000L
+        state.onNetworkAvailable(netId, t0)
+
+        val failStart = t0 + 60_000L
+        // Advance through 5 attempts inside the 5-minute window
+        var now = failStart
+        repeat(5) {
+            state.recordFailureAndNextDelayMs("timeout", now)
+            now += 14_000L
+        }
+
+        // At 4m 59.999s (299_999ms) since continuous failure began: still capped at 10s and 4s connect timeout
+        val justBefore5Min = failStart + 299_999L
+        val (attemptBefore, delayBefore) = state.recordFailureAndNextDelayMs("timeout", justBefore5Min)
+        assertEquals(6, attemptBefore)
+        assertEquals(10_000L, delayBefore)
+        assertEquals(4_000L, state.nextConnectTimeoutMs(justBefore5Min, isInitialQrPair = false))
+
+        // At exactly 5 minutes (300_000ms): switches back to existing schedule (30s) and 10s connect timeout
+        val at5Min = failStart + 300_000L
+        val (attemptAt5Min, delayAt5Min) = state.recordFailureAndNextDelayMs("timeout", at5Min)
+        assertEquals(7, attemptAt5Min)
+        assertEquals(30_000L, delayAt5Min)
+        assertEquals(10_000L, state.nextConnectTimeoutMs(at5Min, isInitialQrPair = false))
+    }
+
+    @Test
+    fun retryStateResetsOnSuccessAndOnNetworkChangeButNotSameNetwork() {
+        val state = com.ecosync.app.network.ReconnectRetryState()
+        val netA = 111L
+        val netB = 222L
+        val t0 = 10_000_000L
+        assertTrue(state.onNetworkAvailable(netA, t0))
+
+        // Climb attempts into 10s cap on netA
+        var now = t0 + 30_000L
+        repeat(5) {
+            state.recordFailureAndNextDelayMs("timeout", now)
+            now += 10_000L
+        }
+        assertEquals(5, state.backoffAttempt)
+        assertEquals(4_000L, state.nextConnectTimeoutMs(now, isInitialQrPair = false))
+
+        // Re-notifying the SAME network id must NOT reset backoff or failure start
+        assertFalse(state.onNetworkAvailable(netA, now + 1_000L))
+        assertEquals(5, state.backoffAttempt)
+        assertTrue(state.continuousFailureStartMs > 0L)
+
+        // Successful connect resets everything
+        state.onConnectSuccess()
+        assertEquals(0, state.backoffAttempt)
+        assertEquals(0L, state.continuousFailureStartMs)
+        assertEquals(null, state.lastFailureClass)
+        assertEquals(10_000L, state.nextConnectTimeoutMs(now + 2_000L, isInitialQrPair = false))
+
+        // Climb past 5 minutes on netA so delay reaches 30s
+        val secondOutageStart = now + 10_000L
+        repeat(5) { idx ->
+            state.recordFailureAndNextDelayMs("timeout", secondOutageStart + idx * 1_000L)
+        }
+        val (_, delayAfter5m) = state.recordFailureAndNextDelayMs("timeout", secondOutageStart + 305_000L)
+        assertEquals(30_000L, delayAfter5m)
+
+        // Switching to a NEW network id resets everything (fresh attempt=1, 10s default initial connect timeout)
+        assertTrue(state.onNetworkAvailable(netB, secondOutageStart + 306_000L))
+        assertEquals(0, state.backoffAttempt)
+        assertEquals(0L, state.continuousFailureStartMs)
+        assertEquals(null, state.lastFailureClass)
+        assertEquals(10_000L, state.nextConnectTimeoutMs(secondOutageStart + 306_000L, isInitialQrPair = false))
+        val (freshAttempt, freshDelay) = state.recordFailureAndNextDelayMs("timeout", secondOutageStart + 307_000L)
+        assertEquals(1, freshAttempt)
+        assertEquals(1_000L, freshDelay)
+    }
 }
 
 private class FakeX509Certificate(private val derBytes: ByteArray) : X509Certificate() {

@@ -44,6 +44,7 @@ import com.ecosync.app.network.ErrorRecoveryAction
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdDiscovery
 import com.ecosync.app.network.NsdPolicy
+import com.ecosync.app.network.ReconnectRetryState
 import com.ecosync.app.network.TransferProgress
 import com.ecosync.app.protocol.CallActionPayload
 import com.ecosync.app.protocol.ClipSetPayload
@@ -160,9 +161,8 @@ class EcoSyncService : Service() {
 
     @Volatile
     private var activeWifiNetwork: Network? = null
-    private var backoffAttempt = 0
+    private val retryState = ReconnectRetryState()
     private var outageStartMs = 0L
-    private var lastNetworkAvailableMs = 0L
     private var lastNsdWindowStartMs = 0L
     @Volatile
     private var isNsdRunning = false
@@ -176,14 +176,13 @@ class EcoSyncService : Service() {
 
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            val now = System.currentTimeMillis()
             val changed = activeWifiNetwork != network
             activeWifiNetwork = network
-            if (changed) {
+            val reset = retryState.onNetworkAvailable(network.networkHandle, now)
+            if (changed || reset) {
                 DiagnosticsLog.record("Net", "Wi-Fi available net=${network.networkHandle}; resetting backoff")
-                backoffAttempt = 0
-                val now = System.currentTimeMillis()
                 outageStartMs = now
-                lastNetworkAvailableMs = now
                 lastNsdWindowStartMs = 0L
                 if (store.loadPairedCredentials() != null && !isStopping) {
                     scheduleReconnect(immediate = true, reason = "network_available")
@@ -194,6 +193,7 @@ class EcoSyncService : Service() {
         override fun onLost(network: Network) {
             if (activeWifiNetwork == network) {
                 activeWifiNetwork = null
+                retryState.onNetworkLost(network.networkHandle)
                 DiagnosticsLog.record("Net", "Wi-Fi lost net=${network.networkHandle}")
                 reconnectFuture?.cancel(false)
                 reconnectFuture = null
@@ -301,7 +301,7 @@ class EcoSyncService : Service() {
 
     fun onPermissionGranted() {
         if (store.loadPairedCredentials() != null) {
-            backoffAttempt = 0
+            retryState.onConnectSuccess()
             connectWithDiscovery(isReconnect = true)
         } else {
             updateStatus(phase = ConnectionPhase.IDLE, detail = "Ready to pair")
@@ -321,7 +321,7 @@ class EcoSyncService : Service() {
         cancelTimers()
         nsdDiscovery.stop()
         pendingQrPair = qr
-        backoffAttempt = 0
+        retryState.onConnectSuccess()
         openWebSocket(
             host = qr.host,
             port = qr.port,
@@ -345,7 +345,7 @@ class EcoSyncService : Service() {
             updateStatus(ConnectionPhase.IDLE, "Not paired yet")
             return
         }
-        backoffAttempt = 0
+        retryState.onConnectSuccess()
         cancelTimers()
         connectWithDiscovery(isReconnect = true)
     }
@@ -368,6 +368,7 @@ class EcoSyncService : Service() {
         store.clearPairedCredentials()
         fileTransferManager.cancelAll()
         releaseWifiLock()
+        retryState.onConnectSuccess()
         updateStatus(
             phase = ConnectionPhase.IDLE,
             detail = "Unpaired",
@@ -510,9 +511,7 @@ class EcoSyncService : Service() {
             val caps = active?.let { connectivityManager.getNetworkCapabilities(it) }
             if (active != null && caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
                 activeWifiNetwork = active
-                if (lastNetworkAvailableMs == 0L) {
-                    lastNetworkAvailableMs = System.currentTimeMillis()
-                }
+                retryState.onNetworkAvailable(active.networkHandle, System.currentTimeMillis())
                 DiagnosticsLog.record("Net", "Recovered Wi-Fi net=${active.networkHandle} via activeNetwork")
             }
         }
@@ -573,8 +572,12 @@ class EcoSyncService : Service() {
         val target = "$host:$port"
         currentAttemptTarget = target
         val netId = activeWifiNetwork?.networkHandle?.toString() ?: "none"
+        val connectTimeoutMs = retryState.nextConnectTimeoutMs(
+            nowMs = System.currentTimeMillis(),
+            isInitialQrPair = pairToken != null,
+        )
         updateStatus(ConnectionPhase.CONNECTING, "Connecting to $target", macName)
-        DiagnosticsLog.record("WS", "Connecting to wss://$target (net=$netId)")
+        DiagnosticsLog.record("WS", "Connecting to wss://$target (net=$netId, timeout=${connectTimeoutMs}ms)")
 
         val trustManager = PinnedFingerprintTrustManager(fingerprint) {
             DiagnosticsLog.record("TLS", "Pinned leaf cert verified")
@@ -585,7 +588,7 @@ class EcoSyncService : Service() {
         val clientBuilder = OkHttpClient.Builder()
             .sslSocketFactory(sslFactory, trustManager)
             .hostnameVerifier(PinnedFingerprintTrustManager.pinnedHostnameVerifier)
-            .connectTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
 
         activeWifiNetwork?.let { wifiNet ->
@@ -696,7 +699,7 @@ class EcoSyncService : Service() {
                         store.updateHostPort(host, port)
                         DiagnosticsLog.record("Pair", "Reconnect pair_ok from ${pairOk.deviceName} ($host:$port)")
                     }
-                    backoffAttempt = 0
+                    retryState.onConnectSuccess()
                     outageStartMs = 0L
                     lastNsdWindowStartMs = 0L
                     nsdDiscovery.stop()
@@ -975,28 +978,24 @@ class EcoSyncService : Service() {
     ) {
         if (isStopping) return
         reconnectFuture?.cancel(false)
-        val delayMs = when {
-            immediate -> 0L
-            overrideDelayMs != null -> overrideDelayMs
-            else -> {
-                backoffAttempt += 1
-                val msSinceAvail = if (lastNetworkAvailableMs > 0L) {
-                    System.currentTimeMillis() - lastNetworkAvailableMs
-                } else {
-                    Long.MAX_VALUE
-                }
-                BackoffSchedule.delayMsForFailure(backoffAttempt, failureClass, msSinceAvail)
-            }
+        val (attempt, delayMs) = if (immediate) {
+            retryState.backoffAttempt to 0L
+        } else {
+            retryState.recordFailureAndNextDelayMs(
+                failureClass = failureClass,
+                nowMs = System.currentTimeMillis(),
+                overrideDelayMs = overrideDelayMs,
+            )
         }
         val creds = store.loadPairedCredentials() ?: return
-        DiagnosticsLog.record("Backoff", "Reconnect in ${delayMs}ms (attempt=$backoffAttempt, reason=$reason)")
+        DiagnosticsLog.record("Backoff", "Reconnect in ${delayMs}ms (attempt=$attempt, reason=$reason)")
         updateNotification("Reconnecting to ${creds.macDeviceName}…")
         updateStatus(
             phase = ConnectionPhase.DISCONNECTED,
             detail = "Disconnected ($reason). Retrying in ${delayMs / 1000}s",
             pairedMacName = creds.macDeviceName,
-            backoffAttempt = backoffAttempt,
-            isUnreachable = backoffAttempt >= 3,
+            backoffAttempt = attempt,
+            isUnreachable = attempt >= 3,
         )
 
         reconnectFuture = scheduler.schedule(
