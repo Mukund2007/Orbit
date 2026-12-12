@@ -799,29 +799,12 @@ class EcoSyncService : Service() {
                 "launch_app" -> {
                     val launch = LaunchAppPayload.fromJson(header.payload)
                     try {
-                        val keyguard = getSystemService(android.app.KeyguardManager::class.java)
-                        if (keyguard?.isKeyguardLocked == true) {
-                            val reason = "Phone screen is locked"
-                            DiagnosticsLog.record("Apps", "Launch blocked for ${launch.packageName}: $reason")
-                            webSocket.send(EnvelopeBuilder.buildLaunchAppResult(launch.packageName, ok = false, error = reason))
-                            return
-                        }
-                        val procInfo = android.app.ActivityManager.RunningAppProcessInfo()
-                        android.app.ActivityManager.getMyMemoryState(procInfo)
-                        val isForeground = procInfo.importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-                        val canOverlay = android.provider.Settings.canDrawOverlays(this)
-                        if (!isForeground && !canOverlay) {
-                            val reason = "Background activity launch blocked (open EcoSync or allow Appear on top)"
-                            DiagnosticsLog.record("Apps", "Launch blocked for ${launch.packageName}: $reason")
-                            webSocket.send(EnvelopeBuilder.buildLaunchAppResult(launch.packageName, ok = false, error = reason))
-                            return
-                        }
                         val intent = packageManager.getLaunchIntentForPackage(launch.packageName)?.apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         }
                         if (intent != null) {
                             startActivity(intent)
-                            DiagnosticsLog.record("Apps", "Launched ${launch.packageName}")
+                            DiagnosticsLog.record("Apps", "startActivity dispatched for ${launch.packageName}")
                             webSocket.send(EnvelopeBuilder.buildLaunchAppResult(launch.packageName, ok = true))
                         } else {
                             val reason = "No launch intent for ${launch.packageName}"
@@ -829,7 +812,7 @@ class EcoSyncService : Service() {
                             webSocket.send(EnvelopeBuilder.buildLaunchAppResult(launch.packageName, ok = false, error = reason))
                         }
                     } catch (e: Exception) {
-                        val reason = e.message ?: "Launch failed"
+                        val reason = "${e::class.java.simpleName}: ${e.message ?: "Launch failed"}"
                         DiagnosticsLog.record("Apps", "Launch failed for ${launch.packageName}: $reason")
                         webSocket.send(EnvelopeBuilder.buildLaunchAppResult(launch.packageName, ok = false, error = reason))
                     }

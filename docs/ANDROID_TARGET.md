@@ -80,6 +80,17 @@ Apps targeting API 34+ must declare `android:foregroundServiceType` on `<service
 
 ---
 
+## 7. Background Activity Launches (`launch_app`) from a Foreground Service (Android 10–17)
+
+- **System Behavior:** Under Android's *Restrictions on starting activities from the background* (`developer.android.com/guide/components/activities/background-activity-launch-restrictions`), having a running `Service` / foreground service does **not** grant background activity launch (BAL) privileges. When EcoSync is in the background or the screen is locked and `EcoSyncService` calls `startActivity(intent)` for another app, Android's `ActivityTaskManager` may block the launch silently (without throwing a Java exception to the caller) unless an exemption applies (for example, EcoSync has a visible foreground activity, or holds an active `PendingIntent` BAL opt-in from a user tap).
+- **EcoSync's Behavior:** `EcoSyncService` attempts `startActivity(intent)` directly and reports `launch_app_result` (`ok: true` when `startActivity` dispatches without throwing, or `ok: false` with the exception/missing-intent reason). Note that on Android 14–17, `startActivity` may return normally even when `ActivityTaskManager` aborts the background launch in system logs.
+- **Compliant Alternatives & Tradeoffs (without `SYSTEM_ALERT_WINDOW`):**
+  1. **Tap-to-Open Notification (Recommended):** Post a high-priority notification with a `PendingIntent` to launch the target app when the user taps it on the phone. *Tradeoff:* Requires one tap on the phone, but 100% compliant with Android BAL rules and works reliably when backgrounded or after unlocking.
+  2. **Open EcoSync in Foreground:** Keep EcoSync's activity visible while using remote app launching from Mac. *Tradeoff:* Works immediately with zero extra permissions, but not usable while EcoSync is backgrounded.
+  3. **`CompanionDeviceManager` (`COMPANION_DEVICE_WATCH` / association):** Companion device associations can grant specific background exemptions for paired hardware. *Tradeoff:* Requires CDM association flow and still does not bypass lock-screen security for arbitrary third-party apps.
+
+---
+
 ## Unconfirmed Items
 - Exact `android.Manifest.permission.ACCESS_LOCAL_NETWORK` constant availability and `Build.VERSION_CODES` constant name in `android-37` SDK headers cannot be confirmed locally until SDK Platform 37 is installed on this Mac.
 - Samsung One UI 9.0-specific permission dialog wording and background battery behavior will be verified directly on the Galaxy S23 during device testing.

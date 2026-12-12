@@ -623,6 +623,22 @@ class EcoSyncSpikeTest {
         assertEquals("com.whatsapp", appsEnv.payload.getJSONArray("apps").getJSONObject(0).getString("packageName"))
         assertEquals("com.whatsapp", LaunchAppPayload.fromJson(org.json.JSONObject().put("packageName", "com.whatsapp")).packageName)
     }
+
+    @Test
+    fun phase4LaunchAppResultEnvelopeBuildingAndParsing() {
+        val okEnv = EnvelopeHeader.parse(EnvelopeBuilder.buildLaunchAppResult("com.whatsapp", ok = true))
+        assertEquals("launch_app_result", okEnv.type)
+        assertEquals("com.whatsapp", okEnv.payload.getString("packageName"))
+        assertTrue(okEnv.payload.getBoolean("ok"))
+        assertFalse(okEnv.payload.has("error"))
+
+        val errEnv = EnvelopeHeader.parse(
+            EnvelopeBuilder.buildLaunchAppResult("com.whatsapp", ok = false, error = "No launch intent for com.whatsapp"),
+        )
+        assertEquals("launch_app_result", errEnv.type)
+        assertFalse(errEnv.payload.getBoolean("ok"))
+        assertEquals("No launch intent for com.whatsapp", errEnv.payload.getString("error"))
+    }
 }
 
 private class FakeX509Certificate(private val derBytes: ByteArray) : X509Certificate() {
