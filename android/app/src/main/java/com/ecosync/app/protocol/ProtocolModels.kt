@@ -573,6 +573,15 @@ object EnvelopeBuilder {
         return wrap("apps_list", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }
 
+    fun buildLaunchAppResult(packageName: String, ok: Boolean, error: String? = null): String {
+        val payload = JSONObject().apply {
+            put("packageName", packageName)
+            put("ok", ok)
+            if (error != null) put("error", error)
+        }
+        return wrap("launch_app_result", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
+    }
+
     private fun wrap(type: String, payload: JSONObject, id: String, ts: Long): String {
         return JSONObject().apply {
             put("v", EcoSyncProtocol.VERSION)

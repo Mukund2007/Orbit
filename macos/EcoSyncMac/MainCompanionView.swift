@@ -746,31 +746,57 @@ struct MainCompanionView: View {
                 }
             }
 
-            // Floating Search Apps Bar
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                TextField("Search Apps", text: $appSearchQuery)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                if !appSearchQuery.isEmpty {
-                    Button {
-                        appSearchQuery = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+            // Floating Search Apps Bar + Launch Error Banner
+            VStack(spacing: 8) {
+                if let err = appState.launchAppError, !err.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                            .font(.caption)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                        Button {
+                            appState.launchAppError = nil
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.orange.opacity(0.35), lineWidth: 0.75))
                 }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("Search Apps", text: $appSearchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                    if !appSearchQuery.isEmpty {
+                        Button {
+                            appSearchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .frame(width: 240)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+                .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .frame(width: 240)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
-            .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
             .padding(.bottom, 16)
         }
     }

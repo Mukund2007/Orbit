@@ -49,6 +49,7 @@ final class EcoSyncServer: @unchecked Sendable {
     var onDeviceControlResult: ((DeviceControlResultPayload) -> Void)?
     var onWallpaperSync: ((WallpaperSyncPayload) -> Void)?
     var onAppsList: ((AppsListPayload) -> Void)?
+    var onLaunchAppResult: ((LaunchAppResultPayload) -> Void)?
 
     init(
         identity: SecIdentity,
@@ -437,6 +438,9 @@ final class EcoSyncServer: @unchecked Sendable {
             onAppsList: { [weak self] payload in
                 self?.onAppsList?(payload)
             },
+            onLaunchAppResult: { [weak self] payload in
+                self?.onLaunchAppResult?(payload)
+            },
             onClosed: { [weak self] sessionId, wasAuth in
                 self?.activeConnections.removeValue(forKey: sessionId)
                 if wasAuth {
@@ -473,6 +477,7 @@ private final class ClientSession {
     private let onDeviceControlResult: (DeviceControlResultPayload) -> Void
     private let onWallpaperSync: (WallpaperSyncPayload) -> Void
     private let onAppsList: (AppsListPayload) -> Void
+    private let onLaunchAppResult: (LaunchAppResultPayload) -> Void
     private let onClosed: (ObjectIdentifier, Bool) -> Void
 
     private var idleTimer: DispatchSourceTimer?
@@ -500,6 +505,7 @@ private final class ClientSession {
         onDeviceControlResult: @escaping (DeviceControlResultPayload) -> Void,
         onWallpaperSync: @escaping (WallpaperSyncPayload) -> Void,
         onAppsList: @escaping (AppsListPayload) -> Void,
+        onLaunchAppResult: @escaping (LaunchAppResultPayload) -> Void,
         onClosed: @escaping (ObjectIdentifier, Bool) -> Void
     ) {
         self.connection = connection
@@ -522,6 +528,7 @@ private final class ClientSession {
         self.onDeviceControlResult = onDeviceControlResult
         self.onWallpaperSync = onWallpaperSync
         self.onAppsList = onAppsList
+        self.onLaunchAppResult = onLaunchAppResult
         self.onClosed = onClosed
     }
 
@@ -813,6 +820,12 @@ private final class ClientSession {
             guard isAuthenticated else { return }
             if let env = try? decoder.decode(Envelope<AppsListPayload>.self, from: data) {
                 onAppsList(env.payload)
+            }
+
+        case .launchAppResult:
+            guard isAuthenticated else { return }
+            if let env = try? decoder.decode(Envelope<LaunchAppResultPayload>.self, from: data) {
+                onLaunchAppResult(env.payload)
             }
 
         case .pairOk, .pong, .error, .notifReply, .callAction, .launchApp:

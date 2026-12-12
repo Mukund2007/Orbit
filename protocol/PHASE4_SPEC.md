@@ -73,4 +73,8 @@ Sent on connect (and when picked via the Android system image picker) so Mac's c
   ```json
   { "packageName": "com.whatsapp" }
   ```
+- **`launch_app_result` (Android → Mac):**
+  ```json
+  { "packageName": "com.whatsapp", "ok": false, "error": "Background activity launch blocked (open EcoSync or allow Appear on top)" }
+  ```
 

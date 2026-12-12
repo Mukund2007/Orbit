@@ -188,6 +188,7 @@ final class AppState {
     var phoneIsCharging: Bool = false
     var phoneWallpaperImage: NSImage?
     var phoneApps: [PhoneAppItem] = []
+    var launchAppError: String?
     var hasPhoneDeviceState: Bool = false
     var phoneControlError: String?
 
@@ -403,6 +404,11 @@ final class AppState {
                     self?.applyAppsList(payload)
                 }
             }
+            srv.onLaunchAppResult = { [weak self] res in
+                Task { @MainActor in
+                    self?.launchAppError = res.ok ? nil : (res.error ?? "Failed to launch \(res.packageName)")
+                }
+            }
 
             srv.onConnectionStateChange = { [weak self] connected, deviceName in
                 Task { @MainActor [weak self] in
@@ -425,6 +431,7 @@ final class AppState {
                         self.phoneBatteryPercent = nil
                         self.phoneIsCharging = false
                         self.phoneControlError = nil
+                        self.launchAppError = nil
                     }
                 }
             }
@@ -499,6 +506,7 @@ final class AppState {
     }
 
     func launchPhoneApp(_ packageName: String) {
+        launchAppError = nil
         server?.sendLaunchApp(LaunchAppPayload(packageName: packageName))
     }
 

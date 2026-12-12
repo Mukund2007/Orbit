@@ -35,6 +35,7 @@ enum MessageType: String, Codable {
     case wallpaperSync = "wallpaper_sync"
     case appsList = "apps_list"
     case launchApp = "launch_app"
+    case launchAppResult = "launch_app_result"
 }
 
 struct EnvelopeHeader: Decodable {
@@ -278,6 +279,12 @@ struct AppsListPayload: Codable, Equatable {
 
 struct LaunchAppPayload: Codable, Equatable {
     let packageName: String
+}
+
+struct LaunchAppResultPayload: Codable, Equatable {
+    let packageName: String
+    let ok: Bool
+    let error: String?
 }
 
 enum BinaryChunkCodec {
