@@ -26,7 +26,11 @@ enum EcoSyncLogger {
         return f
     }()
 
-    static func log(_ category: String, _ message: String) {
+    static func logPublic(_ category: String, _ message: String) {
+        log(category, message, isPublic: true)
+    }
+
+    static func log(_ category: String, _ message: String, isPublic: Bool = false) {
         let ts = formatter.string(from: Date())
         let entry = EcoSyncLogEntry(timestamp: ts, category: category, message: message)
         print(entry.formatted)
@@ -44,7 +48,11 @@ enum EcoSyncLogger {
             loggers[category] = created
             return created
         }
-        logger.log("[\(category, privacy: .public)] \(message, privacy: .private)")
+        if isPublic {
+            logger.log("[\(category, privacy: .public)] \(message, privacy: .public)")
+        } else {
+            logger.log("[\(category, privacy: .public)] \(message, privacy: .private)")
+        }
         onNewEntry?()
     }
 

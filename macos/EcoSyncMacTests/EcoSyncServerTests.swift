@@ -1512,6 +1512,121 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertEqual(pong.type, .pong)
         XCTAssertEqual(pong.payload.seq, 42)
     }
+
+    func testIPv6OnlyPathUpdateDoesNotRestartListener() throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let initialCount = server.restartCount
+        server.evaluatePathForTesting(
+            pathSatisfied: true,
+            previousAddresses: ["10.0.0.2"],
+            currentAddresses: ["10.0.0.2"],
+            ipv6OnlyChanged: true
+        )
+        XCTAssertEqual(server.restartCount, initialCount)
+
+        let events = EcoSyncLogger.recentEvents().map(\.formatted).joined(separator: "\n")
+        XCTAssertTrue(events.contains("ipv6Only=true"))
+        XCTAssertTrue(events.contains("restart=false"))
+    }
+
+    func testLogsNeverContainSecretsFingerprintsClipboardNotificationOrFileNames() async throws {
+        let store = makeStore()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ecosync-log-privacy-\(UUID().uuidString)")
+        let destDir = FileManager.default.temporaryDirectory.appendingPathComponent("ecosync-log-dest-\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: tempDir)
+            try? FileManager.default.removeItem(at: destDir)
+        }
+        let ftm = FileTransferManager(destinationDir: destDir, tempDir: tempDir)
+
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            fileTransferManager: ftm,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let token = store.openPairingWindow()
+        let client = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        defer { client.close() }
+
+        try await client.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "android-privacy-test",
+            deviceName: "Galaxy S23",
+            platform: "android",
+            appVersion: "0.1.0",
+            pairToken: token,
+            deviceSecret: nil
+        )))
+        let ok: Envelope<PairOkPayload> = try await client.receive(Envelope<PairOkPayload>.self)
+        let secret = try XCTUnwrap(ok.payload.deviceSecret)
+
+        let secretClip = "SECRET_CLIP_BODY_9911"
+        try await client.send(Envelope(type: .clipSet, payload: ClipSetPayload(
+            mimeType: "text/plain",
+            text: secretClip,
+            sha256: String(repeating: "b", count: 64),
+            originDeviceId: "android-privacy-test"
+        )))
+
+        let secretNotif = "SECRET_NOTIF_BODY_8822"
+        try await client.send(Envelope(type: .notifPost, payload: NotifPostPayload(
+            notifId: "notif-1",
+            packageName: "com.example.msg",
+            appName: "Messages",
+            title: "Alice",
+            text: secretNotif,
+            timestampMs: 123456,
+            canReply: false,
+            replyLabel: nil,
+            isCall: false,
+            callState: nil,
+            callConnectedAtMs: nil,
+            callElapsedMs: nil
+        )))
+
+        let secretFileName = "secret_payroll_2026.pdf"
+        _ = ftm.handleOffer(FileOfferPayload(
+            transferId: UUID().uuidString,
+            fileName: secretFileName,
+            sizeBytes: 128,
+            mimeType: "application/pdf",
+            sha256: String(repeating: "a", count: 64)
+        ))
+
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let allLogs = EcoSyncLogger.recentEvents().map(\.formatted).joined(separator: "\n")
+        XCTAssertFalse(allLogs.contains(token), "Logs must not contain pairToken")
+        XCTAssertFalse(allLogs.contains(secret), "Logs must not contain deviceSecret")
+        XCTAssertFalse(allLogs.contains(certBundle.fingerprint), "Logs must not contain certificate fingerprint")
+        XCTAssertFalse(allLogs.contains(secretClip), "Logs must not contain clipboard text")
+        XCTAssertFalse(allLogs.contains(secretNotif), "Logs must not contain notification text")
+        XCTAssertFalse(allLogs.contains(secretFileName), "Logs must not contain file names")
+    }
 }
 
 // MARK: - Test Loopback Client

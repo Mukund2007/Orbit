@@ -62,6 +62,7 @@ final class EcoSyncServer: @unchecked Sendable {
     private var hasSeenInitialPath = false
     private var lastPathStatus: NWPath.Status = .unsatisfied
     private var lastWiFiIPv4Addresses: Set<String> = []
+    private var lastWiFiIPv6Addresses: Set<String> = []
     private(set) var isListenerReady: Bool = false
     private var wakeObserver: NSObjectProtocol?
     private var activeConnections: [ObjectIdentifier: ClientSession] = [:]
@@ -129,9 +130,9 @@ final class EcoSyncServer: @unchecked Sendable {
         _ = readySem.wait(timeout: .now() + 5.0)
 
         if let err = startError {
-            queue.sync { stopListenerLocked() }
+            queue.sync { stopListenerLocked(trigger: "start_preferred_port_failed") }
             if config.preferredPort != 0 {
-                EcoSyncLogger.log("Server", "Preferred port \(config.preferredPort) unavailable (\(err)); falling back to .any")
+                EcoSyncLogger.logPublic("Server", "trigger=start_fallback preferredPort=\(config.preferredPort) err=\(err) action=fallback_any")
                 let fallbackSem = DispatchSemaphore(value: 0)
                 var fallbackErr: Error?
                 var fallbackSignaled = false
@@ -146,7 +147,7 @@ final class EcoSyncServer: @unchecked Sendable {
                 }
                 _ = fallbackSem.wait(timeout: .now() + 5.0)
                 if let fallbackErr {
-                    queue.sync { stopListenerLocked() }
+                    queue.sync { stopListenerLocked(trigger: "start_fallback_failed") }
                     throw fallbackErr
                 }
             } else {
@@ -155,7 +156,7 @@ final class EcoSyncServer: @unchecked Sendable {
         }
 
         if boundPort == 0 {
-            queue.sync { stopListenerLocked() }
+            queue.sync { stopListenerLocked(trigger: "start_timeout_port_0") }
             throw CertManager.CertError.message("NWListener did not bind a port in time")
         }
     }
@@ -168,18 +169,24 @@ final class EcoSyncServer: @unchecked Sendable {
             pendingRetryWorkItem?.cancel()
             pendingRetryWorkItem = nil
             stopMonitorsLocked()
-            stopListenerLocked()
+            stopListenerLocked(trigger: "server_stop")
         }
     }
 
-    func restartListener() {
+    func restartListener(trigger: String = "unspecified") {
         queue.async { [weak self] in
             guard let self else { return }
+            let hadPending = self.pendingRestartWorkItem != nil
             self.pendingRestartWorkItem?.cancel()
+            EcoSyncLogger.logPublic(
+                "Server",
+                "restartListener scheduled trigger=\(trigger) debounce=\(self.config.restartDebounceInterval)s replacedPending=\(hadPending) isListenerReady=\(self.isListenerReady)"
+            )
             let item = DispatchWorkItem { [weak self] in
                 guard let self else { return }
                 self.pendingRestartWorkItem = nil
-                self.performRestartLocked()
+                EcoSyncLogger.logPublic("Server", "restartListener debounce_fired trigger=\(trigger) isListenerReady=\(self.isListenerReady)")
+                self.performRestartLocked(trigger: trigger)
             }
             self.pendingRestartWorkItem = item
             if self.config.restartDebounceInterval <= 0 {
@@ -190,14 +197,17 @@ final class EcoSyncServer: @unchecked Sendable {
         }
     }
 
-    private func performRestartLocked() {
+    private func performRestartLocked(trigger: String) {
         restartCount += 1
         restartGeneration += 1
         let generation = restartGeneration
         pendingRetryWorkItem?.cancel()
         pendingRetryWorkItem = nil
-        EcoSyncLogger.log("Server", "Restarting listener (count=\(restartCount), previousPort=\(boundPort))")
-        stopListenerLocked()
+        EcoSyncLogger.logPublic(
+            "Server",
+            "performRestartLocked trigger=\(trigger) restartCount=\(restartCount) previousPort=\(boundPort) isListenerReady=\(isListenerReady) sessionCount=\(activeConnections.count)"
+        )
+        stopListenerLocked(trigger: "performRestart(\(trigger))")
         let deadline = Date().addingTimeInterval(config.preferredPortRetryTimeout)
         startRestartBindLocked(deadline: deadline, attempt: 1, generation: generation)
     }
@@ -208,7 +218,7 @@ final class EcoSyncServer: @unchecked Sendable {
             do {
                 try startListenerLocked(usePreferredPort: false, readySem: nil, onResult: nil)
             } catch {
-                EcoSyncLogger.log("Server", "Listener restart failed: \(error)")
+                EcoSyncLogger.logPublic("Server", "Listener restart failed (ephemeral): \(error)")
             }
             return
         }
@@ -221,11 +231,11 @@ final class EcoSyncServer: @unchecked Sendable {
                 guard let err else { return }
 
                 if Date() < deadline {
-                    EcoSyncLogger.log(
+                    EcoSyncLogger.logPublic(
                         "Server",
                         "Preferred port \(self.config.preferredPort) retry #\(attempt) failed (\(err)); retrying in \(self.config.preferredPortRetryInterval)s"
                     )
-                    self.stopListenerLocked()
+                    self.stopListenerLocked(trigger: "preferred_port_retry_\(attempt)")
                     let retryItem = DispatchWorkItem { [weak self] in
                         guard let self else { return }
                         self.pendingRetryWorkItem = nil
@@ -234,22 +244,22 @@ final class EcoSyncServer: @unchecked Sendable {
                     self.pendingRetryWorkItem = retryItem
                     self.queue.asyncAfter(deadline: .now() + self.config.preferredPortRetryInterval, execute: retryItem)
                 } else {
-                    EcoSyncLogger.log(
+                    EcoSyncLogger.logPublic(
                         "Server",
                         "Preferred port \(self.config.preferredPort) unavailable after \(attempt) attempts; falling back to ephemeral port"
                     )
-                    self.stopListenerLocked()
+                    self.stopListenerLocked(trigger: "preferred_port_fallback_ephemeral")
                     try? self.startListenerLocked(usePreferredPort: false, readySem: nil, onResult: nil)
                 }
             })
         } catch {
-            EcoSyncLogger.log("Server", "Listener restart failed: \(error)")
+            EcoSyncLogger.logPublic("Server", "Listener restart failed: \(error)")
         }
     }
 
     func simulatePathChangeForTesting() {
-        EcoSyncLogger.log("Server", "Simulated NWPathMonitor path change")
-        restartListener()
+        EcoSyncLogger.logPublic("Server", "Simulated NWPathMonitor path change")
+        restartListener(trigger: "simulated_path_change")
     }
 
     func unpairConnectedClient() {
@@ -392,31 +402,49 @@ final class EcoSyncServer: @unchecked Sendable {
             )
         }
 
+        newListener.serviceRegistrationUpdateHandler = { [weak self, weak newListener] change in
+            guard let self, let newListener, self.listener === newListener else { return }
+            let changeDesc: String
+            switch change {
+            case .add(let endpoint):
+                changeDesc = "add(\(endpoint))"
+            case .remove(let endpoint):
+                changeDesc = "remove(\(endpoint))"
+            @unknown default:
+                changeDesc = "unknown(\(change))"
+            }
+            EcoSyncLogger.logPublic("Server", "Bonjour serviceRegistrationUpdate change=\(changeDesc) port=\(self.boundPort) isListenerReady=\(self.isListenerReady)")
+        }
+
         newListener.stateUpdateHandler = { [weak self, weak newListener] state in
             guard let self, let newListener, self.listener === newListener else { return }
             switch state {
+            case .setup:
+                EcoSyncLogger.logPublic("Server", "NWListener state=setup restartCount=\(self.restartCount) isListenerReady=\(self.isListenerReady)")
+            case .waiting(let err):
+                EcoSyncLogger.logPublic("Server", "NWListener state=waiting err=\(err) restartCount=\(self.restartCount) port=\(self.boundPort) isListenerReady=\(self.isListenerReady)")
             case .ready:
                 let port = newListener.port?.rawValue ?? 0
                 self.boundPort = port
                 self.isListenerReady = true
-                EcoSyncLogger.log("Server", "NWListener ready on *:\(port) (restartCount=\(self.restartCount), TLS 1.3 + WebSocket)")
+                EcoSyncLogger.logPublic("Server", "NWListener state=ready port=\(port) restartCount=\(self.restartCount) isListenerReady=true")
                 self.onBoundPortChange?(port)
                 onResult?(nil)
             case .failed(let err):
                 self.isListenerReady = false
-                EcoSyncLogger.log("Server", "NWListener failed (restartCount=\(self.restartCount), port=\(self.boundPort)): \(err)")
+                EcoSyncLogger.logPublic("Server", "NWListener state=failed err=\(err) restartCount=\(self.restartCount) port=\(self.boundPort) isListenerReady=false")
                 if let onResult {
                     onResult(err)
                 } else if usePreferredPort {
-                    EcoSyncLogger.log("Server", "Restart on preferred port \(self.config.preferredPort) failed (\(err)); falling back to .any")
-                    self.stopListenerLocked()
+                    EcoSyncLogger.logPublic("Server", "trigger=listener_failed_fallback preferredPort=\(self.config.preferredPort) err=\(err) action=fallback_any")
+                    self.stopListenerLocked(trigger: "listener_failed_fallback")
                     try? self.startListenerLocked(usePreferredPort: false, readySem: nil, onResult: nil)
                 }
             case .cancelled:
                 self.isListenerReady = false
-                EcoSyncLogger.log("Server", "NWListener cancelled")
+                EcoSyncLogger.logPublic("Server", "NWListener state=cancelled restartCount=\(self.restartCount) port=\(self.boundPort) isListenerReady=false")
             default:
-                break
+                EcoSyncLogger.logPublic("Server", "NWListener state=\(String(describing: state)) restartCount=\(self.restartCount) port=\(self.boundPort) isListenerReady=\(self.isListenerReady)")
             }
         }
 
@@ -428,7 +456,14 @@ final class EcoSyncServer: @unchecked Sendable {
         newListener.start(queue: queue)
     }
 
-    private func stopListenerLocked() {
+    private func stopListenerLocked(trigger: String = "unspecified") {
+        let sessionCount = activeConnections.count
+        let prevPort = boundPort
+        let wasReady = isListenerReady
+        EcoSyncLogger.logPublic(
+            "Server",
+            "stopListenerLocked trigger=\(trigger) previousPort=\(prevPort) wasReady=\(wasReady) sessionCount=\(sessionCount)"
+        )
         isListenerReady = false
         for session in activeConnections.values {
             session.sendErrorAndClose(code: "SERVER_RESTART", message: "Listener restarting")
@@ -445,22 +480,38 @@ final class EcoSyncServer: @unchecked Sendable {
         hasSeenInitialPath = false
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            let currentAddresses = Self.wifiIPv4Addresses()
+            let wifiIfaces = Set(path.availableInterfaces.filter { $0.type == .wifi }.map(\.name))
+            let targetIfaces = wifiIfaces.isEmpty ? Set(["en0"]) : wifiIfaces
+            let currentAddresses = Self.wifiIPv4Addresses(interfaceNames: targetIfaces)
+            let currentIPv6 = Self.wifiIPv6Addresses(interfaceNames: targetIfaces)
+            let ifaceSummary = path.availableInterfaces.map { "\($0.name)(\(Self.interfaceTypeName($0.type)))" }.joined(separator: ",")
             if !self.hasSeenInitialPath {
                 self.hasSeenInitialPath = true
                 self.lastPathStatus = path.status
                 self.lastWiFiIPv4Addresses = currentAddresses
-                EcoSyncLogger.log("Monitor", "Initial Wi-Fi path status=\(path.status) addresses=\(currentAddresses.sorted())")
+                self.lastWiFiIPv6Addresses = currentIPv6
+                EcoSyncLogger.logPublic(
+                    "Monitor",
+                    "trigger=path_monitor initial=true pathStatus=\(path.status) interfaces=[\(ifaceSummary)] isExpensive=\(path.isExpensive) isConstrained=\(path.isConstrained) ipv4After=\(currentAddresses.sorted()) ipv6Count=\(currentIPv6.count) isListenerReady=\(self.isListenerReady)"
+                )
                 return
             }
 
             let prevAddresses = self.lastWiFiIPv4Addresses
+            let prevIPv6 = self.lastWiFiIPv6Addresses
             self.lastPathStatus = path.status
             self.lastWiFiIPv4Addresses = currentAddresses
+            self.lastWiFiIPv6Addresses = currentIPv6
+            let ipv6OnlyChanged = (currentIPv6 != prevIPv6) && (currentAddresses == prevAddresses)
             self.handlePathEvaluationLocked(
                 pathSatisfied: path.status == .satisfied,
                 previousAddresses: prevAddresses,
-                currentAddresses: currentAddresses
+                currentAddresses: currentAddresses,
+                pathStatusDesc: "\(path.status)",
+                interfacesDesc: ifaceSummary,
+                isExpensive: path.isExpensive,
+                isConstrained: path.isConstrained,
+                ipv6OnlyChanged: ipv6OnlyChanged
             )
         }
         monitor.start(queue: queue)
@@ -478,10 +529,26 @@ final class EcoSyncServer: @unchecked Sendable {
         }
     }
 
+    private static func interfaceTypeName(_ type: NWInterface.InterfaceType) -> String {
+        switch type {
+        case .wifi: return "wifi"
+        case .cellular: return "cellular"
+        case .wiredEthernet: return "wiredEthernet"
+        case .loopback: return "loopback"
+        case .other: return "other"
+        @unknown default: return "unknown"
+        }
+    }
+
     func handlePathEvaluationLocked(
         pathSatisfied: Bool,
         previousAddresses: Set<String>,
-        currentAddresses: Set<String>
+        currentAddresses: Set<String>,
+        pathStatusDesc: String = "unknown",
+        interfacesDesc: String = "",
+        isExpensive: Bool = false,
+        isConstrained: Bool = false,
+        ipv6OnlyChanged: Bool = false
     ) {
         let decision = ListenerRestartPolicy.evaluatePathUpdate(
             pathSatisfied: pathSatisfied,
@@ -489,30 +556,41 @@ final class EcoSyncServer: @unchecked Sendable {
             previousAddresses: previousAddresses,
             currentAddresses: currentAddresses
         )
-        EcoSyncLogger.log("Monitor", "path update: restart=\(decision.shouldRestart), reason=\(decision.reason)")
+        let ipv4Changed = previousAddresses != currentAddresses
+        EcoSyncLogger.logPublic(
+            "Monitor",
+            "trigger=path_monitor restart=\(decision.shouldRestart) reason=\(decision.reason) pathStatus=\(pathStatusDesc) interfaces=[\(interfacesDesc)] isExpensive=\(isExpensive) isConstrained=\(isConstrained) ipv4Before=\(previousAddresses.sorted()) ipv4After=\(currentAddresses.sorted()) ipv4Changed=\(ipv4Changed) ipv6Only=\(ipv6OnlyChanged) isListenerReady=\(isListenerReady)"
+        )
         if decision.shouldRestart {
-            restartListener()
+            restartListener(trigger: "path_monitor:\(decision.reason)")
         }
     }
 
     func handleWakeLocked() {
         let decision = ListenerRestartPolicy.evaluateWake(listenerIsReady: isListenerReady)
-        EcoSyncLogger.log("Monitor", "wake: restart=\(decision.shouldRestart), reason=\(decision.reason)")
+        EcoSyncLogger.logPublic(
+            "Monitor",
+            "trigger=wake_notification restart=\(decision.shouldRestart) reason=\(decision.reason) isListenerReady=\(isListenerReady)"
+        )
         if decision.shouldRestart {
-            restartListener()
+            restartListener(trigger: "wake_notification:\(decision.reason)")
         }
     }
 
     func evaluatePathForTesting(
         pathSatisfied: Bool,
         previousAddresses: Set<String>,
-        currentAddresses: Set<String>
+        currentAddresses: Set<String>,
+        ipv6OnlyChanged: Bool = false
     ) {
         queue.sync {
             handlePathEvaluationLocked(
                 pathSatisfied: pathSatisfied,
                 previousAddresses: previousAddresses,
-                currentAddresses: currentAddresses
+                currentAddresses: currentAddresses,
+                pathStatusDesc: pathSatisfied ? "satisfied" : "unsatisfied",
+                interfacesDesc: "en0(wifi)",
+                ipv6OnlyChanged: ipv6OnlyChanged
             )
         }
     }
@@ -523,7 +601,15 @@ final class EcoSyncServer: @unchecked Sendable {
         }
     }
 
-    static func wifiIPv4Addresses() -> Set<String> {
+    static func wifiIPv4Addresses(interfaceNames: Set<String>? = nil) -> Set<String> {
+        ipAddresses(family: UInt8(AF_INET), interfaceNames: interfaceNames)
+    }
+
+    static func wifiIPv6Addresses(interfaceNames: Set<String>? = nil) -> Set<String> {
+        ipAddresses(family: UInt8(AF_INET6), interfaceNames: interfaceNames)
+    }
+
+    private static func ipAddresses(family: UInt8, interfaceNames: Set<String>?) -> Set<String> {
         var result: Set<String> = []
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return result }
@@ -534,9 +620,10 @@ final class EcoSyncServer: @unchecked Sendable {
             let flags = Int32(current.pointee.ifa_flags)
             let isUp = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
             let isLoopback = (flags & IFF_LOOPBACK) != 0
-            if isUp, !isLoopback, let addr = current.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+            if isUp, !isLoopback, let addr = current.pointee.ifa_addr, addr.pointee.sa_family == family {
                 let name = String(cString: current.pointee.ifa_name)
-                if name.hasPrefix("en") {
+                let matches = interfaceNames.map { $0.contains(name) } ?? (name == "en0")
+                if matches {
                     var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                     if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
                         let ip = String(cString: host)
@@ -1081,6 +1168,7 @@ private final class ClientSession {
     }
 
     private func sendError(code: String, message: String, fatal: Bool) {
+        EcoSyncLogger.logPublic("Server", "sendError code=\(code) fatal=\(fatal)")
         let env = Envelope(type: .error, payload: ErrorPayload(code: code, message: message, fatal: fatal))
         sendEnvelope(env) { [weak self] in
             if fatal {

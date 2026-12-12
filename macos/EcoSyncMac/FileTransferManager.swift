@@ -105,7 +105,7 @@ final class FileTransferManager: @unchecked Sendable {
                 return .failure(FileRejectPayload(transferId: offer.transferId, reason: "busy"))
             }
 
-            EcoSyncLogger.log("File", "Accepted inbound offer file=\(safeName) size=\(offer.sizeBytes)")
+            EcoSyncLogger.logPublic("File", "Accepted inbound offer id=\(offer.transferId) size=\(offer.sizeBytes)")
             onProgress?(FileTransferProgress(
                 transferId: offer.transferId,
                 fileName: safeName,
@@ -195,14 +195,14 @@ final class FileTransferManager: @unchecked Sendable {
             let actualHash = try Self.sha256File(at: tx.tempURL)
             guard actualHash == tx.expectedSha256 else {
                 try? FileManager.default.removeItem(at: tx.tempURL)
-                EcoSyncLogger.log("File", "SHA-256 mismatch for \(tx.fileName)")
+                EcoSyncLogger.logPublic("File", "SHA-256 mismatch for transfer id=\(complete.transferId)")
                 return false
             }
 
             try FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
             let destURL = uniqueDestinationURL(fileName: tx.fileName)
             try FileManager.default.moveItem(at: tx.tempURL, to: destURL)
-            EcoSyncLogger.log("File", "Saved \(destURL.lastPathComponent) (\(tx.sizeBytes) bytes)")
+            EcoSyncLogger.logPublic("File", "Saved transfer id=\(complete.transferId) (\(tx.sizeBytes) bytes)")
             onFileReceived?(destURL)
             return true
         } catch {
@@ -278,7 +278,7 @@ final class FileTransferManager: @unchecked Sendable {
                 ))
             }
             try await sendComplete(FileCompletePayload(transferId: transferId, sha256: tx.sha256, ok: true))
-            EcoSyncLogger.log("File", "Sent \(tx.fileName) (\(tx.sizeBytes) bytes)")
+            EcoSyncLogger.logPublic("File", "Sent transfer id=\(transferId) (\(tx.sizeBytes) bytes)")
         } catch {
             EcoSyncLogger.log("File", "Outbound stream failed: \(error)")
             try? await sendComplete(FileCompletePayload(transferId: transferId, sha256: tx.sha256, ok: false))
