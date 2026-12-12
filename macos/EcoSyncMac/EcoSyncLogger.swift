@@ -6,6 +6,14 @@ struct EcoSyncLogEntry: Identifiable {
     let timestamp: String
     let category: String
     let message: String
+    let isPublic: Bool
+
+    init(timestamp: String, category: String, message: String, isPublic: Bool = false) {
+        self.timestamp = timestamp
+        self.category = category
+        self.message = message
+        self.isPublic = isPublic
+    }
 
     var formatted: String {
         "[\(timestamp)] [\(category)] \(message)"
@@ -26,13 +34,17 @@ enum EcoSyncLogger {
         return f
     }()
 
+    static func currentTimestamp() -> String {
+        lock.withLock { formatter.string(from: Date()) }
+    }
+
     static func logPublic(_ category: String, _ message: String) {
         log(category, message, isPublic: true)
     }
 
     static func log(_ category: String, _ message: String, isPublic: Bool = false) {
         let ts = formatter.string(from: Date())
-        let entry = EcoSyncLogEntry(timestamp: ts, category: category, message: message)
+        let entry = EcoSyncLogEntry(timestamp: ts, category: category, message: message, isPublic: isPublic)
         print(entry.formatted)
         fflush(stdout)
 

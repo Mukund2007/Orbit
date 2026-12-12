@@ -183,12 +183,17 @@ final class PairingStore: @unchecked Sendable {
         }
     }
 
-    func unpair() {
+    func unpair(source: String = "other") {
         lock.withLock {
+            let devicePrefix = String((cachedPairedDevice?.deviceId ?? "none").prefix(8))
+            let ts = EcoSyncLogger.currentTimestamp()
             cachedPairedDevice = nil
             activeWindow = nil
             try? storage.deleteData(forKey: Self.pairedRecordKey)
-            EcoSyncLogger.log("Pairing", "Cleared paired device credentials")
+            EcoSyncLogger.logPublic(
+                "Pairing",
+                "Cleared paired device source=\(source) deviceIdPrefix=\(devicePrefix) ts=\(ts)"
+            )
         }
     }
 
@@ -229,6 +234,7 @@ final class PairingStore: @unchecked Sendable {
 
         let issuedSecret = Self.randomHex(byteCount: 32)
         let secretHash = Self.sha256Hex(issuedSecret)
+        let previousDevice = cachedPairedDevice
         let record = PairedDeviceRecord(
             deviceId: hello.deviceId,
             deviceName: hello.deviceName,
@@ -243,7 +249,20 @@ final class PairingStore: @unchecked Sendable {
             return .rejected(code: "INTERNAL_ERROR", message: "Failed to store pairing credentials")
         }
 
-        EcoSyncLogger.log("Pairing", "Paired deviceId=\(hello.deviceId)")
+        let ts = EcoSyncLogger.currentTimestamp()
+        let newPrefix = String(record.deviceId.prefix(8))
+        if let previous = previousDevice {
+            let previousPrefix = String(previous.deviceId.prefix(8))
+            EcoSyncLogger.logPublic(
+                "Pairing",
+                "Replaced paired device source=pairing_replaced deviceIdPrefix=\(previousPrefix) newDeviceIdPrefix=\(newPrefix) ts=\(ts)"
+            )
+        } else {
+            EcoSyncLogger.logPublic(
+                "Pairing",
+                "Paired device source=initial_pairing deviceIdPrefix=\(newPrefix) ts=\(ts)"
+            )
+        }
         return .paired(record: record, issuedSecret: issuedSecret)
     }
 

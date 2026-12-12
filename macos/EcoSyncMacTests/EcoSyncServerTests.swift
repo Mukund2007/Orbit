@@ -1838,6 +1838,161 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertFalse(allLogs.contains(secretNotif), "Logs must not contain notification text")
         XCTAssertFalse(allLogs.contains(secretFileName), "Logs must not contain file names")
     }
+
+    func testPairingClearAndReplaceEmitPublicLogsWithoutSecret() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        // 1) Initial pair + UI button unpair
+        let token1 = store.openPairingWindow()
+        let client1 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client1.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "dev11111-abcd-1234",
+            deviceName: "Phone One",
+            platform: "android",
+            appVersion: "0.1.0",
+            pairToken: token1,
+            deviceSecret: nil
+        )))
+        let ok1: Envelope<PairOkPayload> = try await client1.receive(Envelope<PairOkPayload>.self)
+        let secret1 = try XCTUnwrap(ok1.payload.deviceSecret)
+
+        server.unpairConnectedClient()
+        let _: Envelope<UnpairPayload> = try await client1.receive(Envelope<UnpairPayload>.self)
+        client1.close()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        // 2) Second pair + replace with a third device (pairing_replaced)
+        let token2 = store.openPairingWindow()
+        let client2 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client2.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "dev22222-efgh-5678",
+            deviceName: "Phone Two",
+            platform: "android",
+            appVersion: "0.1.0",
+            pairToken: token2,
+            deviceSecret: nil
+        )))
+        let ok2: Envelope<PairOkPayload> = try await client2.receive(Envelope<PairOkPayload>.self)
+        let secret2 = try XCTUnwrap(ok2.payload.deviceSecret)
+        client2.close()
+
+        let token3 = store.openPairingWindow()
+        let client3 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client3.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "dev33333-ijkl-9012",
+            deviceName: "Phone Three",
+            platform: "android",
+            appVersion: "0.1.0",
+            pairToken: token3,
+            deviceSecret: nil
+        )))
+        let ok3: Envelope<PairOkPayload> = try await client3.receive(Envelope<PairOkPayload>.self)
+        let secret3 = try XCTUnwrap(ok3.payload.deviceSecret)
+
+        // 3) Peer unpair message
+        try await client3.send(Envelope(type: .unpair, payload: UnpairPayload(reason: "user_requested")))
+        client3.close()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        // 4) Direct fallback clear (other)
+        store.unpair()
+
+        let publicPairingLogs = EcoSyncLogger.recentEvents().filter { $0.category == "Pairing" && $0.isPublic }
+        let messages = publicPairingLogs.map(\.message)
+        XCTAssertTrue(messages.contains { $0.contains("source=ui_button") && $0.contains("deviceIdPrefix=dev11111") && $0.contains("ts=") })
+        XCTAssertTrue(messages.contains { $0.contains("source=pairing_replaced") && $0.contains("deviceIdPrefix=dev22222") && $0.contains("newDeviceIdPrefix=dev33333") && $0.contains("ts=") })
+        XCTAssertTrue(messages.contains { $0.contains("source=peer_unpair_message") && $0.contains("deviceIdPrefix=dev33333") && $0.contains("ts=") })
+        XCTAssertTrue(messages.contains { $0.contains("source=other") && $0.contains("deviceIdPrefix=none") && $0.contains("ts=") })
+
+        let allText = EcoSyncLogger.recentEvents().map(\.formatted).joined(separator: "\n")
+        for s in [token1, token2, token3, secret1, secret2, secret3, "dev11111-abcd-1234", "dev22222-efgh-5678", "dev33333-ijkl-9012"] {
+            XCTAssertFalse(allText.contains(s), "Log output leaked secret or full deviceId: \(s)")
+        }
+    }
+
+    func testAuthAndPairingSendErrorsEmitPublicLogsWithCodeReasonAndHelloReceivedFlag() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let (pairedClient, validSecret) = try await pairClient(server: server, store: store)
+        pairedClient.close()
+
+        // 1) Pre-hello UNAUTHORIZED (helloReceived=false)
+        let preHelloClient = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await preHelloClient.send(Envelope(type: .ping, payload: PingPayload(seq: 1)))
+        let preErr: Envelope<ErrorPayload> = try await preHelloClient.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(preErr.payload.code, "UNAUTHORIZED")
+        preHelloClient.close()
+
+        // 2) Post-hello wrong deviceSecret UNAUTHORIZED (helloReceived=true)
+        let badSecret = String(repeating: "f", count: 64)
+        let badSecretClient = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await badSecretClient.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "android-1",
+            deviceName: "Galaxy S23",
+            platform: "android",
+            appVersion: "0.1.0",
+            pairToken: nil,
+            deviceSecret: badSecret
+        )))
+        let secretErr: Envelope<ErrorPayload> = try await badSecretClient.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(secretErr.payload.code, "UNAUTHORIZED")
+        badSecretClient.close()
+
+        // 3) Invalid pairToken (helloReceived=true)
+        let badToken = "wrong_pair_token_999"
+        _ = store.openPairingWindow()
+        let badTokenClient = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await badTokenClient.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "android-2",
+            deviceName: "Galaxy S23",
+            platform: "android",
+            appVersion: "0.1.0",
+            pairToken: badToken,
+            deviceSecret: nil
+        )))
+        let tokenErr: Envelope<ErrorPayload> = try await badTokenClient.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(tokenErr.payload.code, "INVALID_TOKEN")
+        badTokenClient.close()
+
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let publicServerLogs = EcoSyncLogger.recentEvents().filter { $0.category == "Server" && $0.isPublic }.map(\.message)
+        XCTAssertTrue(publicServerLogs.contains {
+            $0.contains("code=UNAUTHORIZED") && $0.contains("reason=Authenticate with hello first") && $0.contains("helloReceived=false")
+        })
+        XCTAssertTrue(publicServerLogs.contains {
+            $0.contains("code=UNAUTHORIZED") && $0.contains("reason=Invalid deviceSecret") && $0.contains("helloReceived=true")
+        })
+        XCTAssertTrue(publicServerLogs.contains {
+            $0.contains("code=INVALID_TOKEN") && $0.contains("reason=Invalid pairing token") && $0.contains("helloReceived=true")
+        })
+
+        // Also cover INVALID_SECRET and PAIRING_* formatting helper directly
+        let invalidSecretLine = EcoSyncServer.sendErrorLogMessage(
+            code: "INVALID_SECRET",
+            message: "Secret mismatch",
+            fatal: true,
+            helloReceived: true
+        )
+        XCTAssertEqual(invalidSecretLine, "sendError code=INVALID_SECRET fatal=true reason=Secret mismatch helloReceived=true")
+
+        let pairingLockedLine = EcoSyncServer.sendErrorLogMessage(
+            code: "PAIRING_LOCKED",
+            message: "Window locked",
+            fatal: true,
+            helloReceived: true
+        )
+        XCTAssertEqual(pairingLockedLine, "sendError code=PAIRING_LOCKED fatal=true reason=Window locked helloReceived=true")
+
+        let allText = EcoSyncLogger.recentEvents().map(\.formatted).joined(separator: "\n")
+        for s in [validSecret, badSecret, badToken] {
+            XCTAssertFalse(allText.contains(s), "Logs must never include secrets")
+        }
+    }
 }
 
 // MARK: - Test Loopback Client

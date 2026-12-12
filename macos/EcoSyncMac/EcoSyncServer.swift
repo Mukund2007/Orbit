@@ -87,6 +87,25 @@ final class EcoSyncServer: @unchecked Sendable {
         set { portLock.withLock { _boundPort = newValue } }
     }
     private(set) var restartCount: Int = 0
+    static func sendErrorLogMessage(
+        code: String,
+        message: String,
+        fatal: Bool,
+        helloReceived: Bool
+    ) -> String {
+        let upper = code.uppercased()
+        let isAuthOrPairing = upper == "UNAUTHORIZED" ||
+            upper == "AUTH_REQUIRED" ||
+            upper == "INVALID_TOKEN" ||
+            upper == "TOKEN_EXPIRED" ||
+            upper.hasPrefix("INVALID_SECRET") ||
+            upper.hasPrefix("PAIRING_")
+        if isAuthOrPairing {
+            return "sendError code=\(code) fatal=\(fatal) reason=\(message) helloReceived=\(helloReceived)"
+        }
+        return "sendError code=\(code) fatal=\(fatal)"
+    }
+
     var onConnectionStateChange: ((Bool, String?) -> Void)?
     var onBoundPortChange: ((UInt16) -> Void)?
     var onClipReceived: ((ClipSetPayload) -> Void)?
@@ -276,7 +295,7 @@ final class EcoSyncServer: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             let sessions = Array(self.activeConnections.values)
-            self.pairingStore.unpair()
+            self.pairingStore.unpair(source: "ui_button")
             self.fileTransferManager.cancelAll()
             for session in sessions where session.isAuthenticated {
                 session.sendUnpairAndClose(reason: "user_requested")
@@ -813,6 +832,7 @@ private final class ClientSession {
     private var helloTimer: DispatchSourceTimer?
     private(set) var isAuthenticated = false
     private(set) var authenticatedDeviceId: String?
+    private var hasReceivedHello = false
     private var isClosed = false
 
     init(
@@ -1025,7 +1045,7 @@ private final class ClientSession {
                 return
             }
             EcoSyncLogger.log("Server", "Peer requested unpair")
-            pairingStore.unpair()
+            pairingStore.unpair(source: "peer_unpair_message")
             close()
 
         case .clipSet:
@@ -1164,6 +1184,7 @@ private final class ClientSession {
     }
 
     private func handleHello(_ payload: HelloPayload) {
+        hasReceivedHello = true
         switch pairingStore.handleHello(payload) {
         case .paired(let record, let issuedSecret):
             isAuthenticated = true
@@ -1215,7 +1236,13 @@ private final class ClientSession {
     }
 
     private func sendError(code: String, message: String, fatal: Bool) {
-        EcoSyncLogger.logPublic("Server", "sendError code=\(code) fatal=\(fatal)")
+        let logMessage = EcoSyncServer.sendErrorLogMessage(
+            code: code,
+            message: message,
+            fatal: fatal,
+            helloReceived: hasReceivedHello
+        )
+        EcoSyncLogger.logPublic("Server", logMessage)
         let env = Envelope(type: .error, payload: ErrorPayload(code: code, message: message, fatal: fatal))
         sendEnvelope(env) { [weak self] in
             if fatal {
