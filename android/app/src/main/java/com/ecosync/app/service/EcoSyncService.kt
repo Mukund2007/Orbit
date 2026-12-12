@@ -40,8 +40,7 @@ import com.ecosync.app.network.AndroidFileTransferManager
 import com.ecosync.app.network.BackoffSchedule
 import com.ecosync.app.network.HeartbeatTracker
 import com.ecosync.app.network.NsdDiscovery
-import com.ecosync.app.network.ReconnectTargetDecision
-import com.ecosync.app.network.ReconnectTargetPolicy
+import com.ecosync.app.network.NsdPolicy
 import com.ecosync.app.network.TransferProgress
 import com.ecosync.app.protocol.CallActionPayload
 import com.ecosync.app.protocol.ClipSetPayload
@@ -111,6 +110,7 @@ data class ServiceStatusSnapshot(
     val macBatteryPercent: Int? = null,
     val macIsCharging: Boolean = false,
     val deviceControlError: String? = null,
+    val isUnreachable: Boolean = false,
 )
 
 class EcoSyncService : Service() {
@@ -158,9 +158,12 @@ class EcoSyncService : Service() {
     @Volatile
     private var activeWifiNetwork: Network? = null
     private var backoffAttempt = 0
-    private var lastFailureWasRefused = false
-    private var consecutiveSavedPortFailures = 0
-    private var lastSavedPortAttemptMs = 0L
+    private var outageStartMs = 0L
+    private var lastNsdWindowStartMs = 0L
+    @Volatile
+    private var isNsdRunning = false
+    @Volatile
+    private var currentAttemptTarget: String? = null
     private var isStopping = false
     private var pendingQrPair: PairingQrPayload? = null
 
@@ -174,7 +177,8 @@ class EcoSyncService : Service() {
             if (changed) {
                 DiagnosticsLog.record("Net", "Wi-Fi available net=${network.networkHandle}; resetting backoff")
                 backoffAttempt = 0
-                lastSavedPortAttemptMs = 0L
+                outageStartMs = System.currentTimeMillis()
+                lastNsdWindowStartMs = 0L
                 if (store.loadPairedCredentials() != null && !isStopping) {
                     scheduleReconnect(immediate = true, reason = "network_available")
                 }
@@ -188,6 +192,7 @@ class EcoSyncService : Service() {
                 reconnectFuture?.cancel(false)
                 reconnectFuture = null
                 nsdDiscovery.stop()
+                isNsdRunning = false
                 closeActiveSocket(code = 1001, reason = "wifi_lost")
                 updateStatus(
                     phase = ConnectionPhase.DISCONNECTED,
@@ -503,58 +508,43 @@ class EcoSyncService : Service() {
             }
         }
 
-        updateStatus(
-            phase = ConnectionPhase.DISCOVERING,
-            detail = "Resolving ${creds.macDeviceName} via mDNS…",
-            pairedMacName = creds.macDeviceName,
+        val nowMs = System.currentTimeMillis()
+        if (outageStartMs == 0L) {
+            outageStartMs = nowMs
+        }
+        val outageDurationMs = nowMs - outageStartMs
+        val msSinceLastNsd = if (lastNsdWindowStartMs == 0L) Long.MAX_VALUE else (nowMs - lastNsdWindowStartMs)
+
+        // Probe saved host:port immediately on the normal backoff schedule
+        openWebSocket(
+            host = creds.host,
+            port = creds.port,
+            fingerprint = creds.certFingerprint,
+            macName = creds.macDeviceName,
+            pairToken = null,
+            deviceSecret = creds.deviceSecret,
         )
 
-        nsdDiscovery.discoverMac(creds.macDeviceId, timeoutMs = 7_000L) { discovered ->
-            if (isStopping) return@discoverMac
-            val netId = activeWifiNetwork?.networkHandle?.toString() ?: "none"
-            val nowMs = System.currentTimeMillis()
-            when (
-                val decision = ReconnectTargetPolicy.decide(
-                    discovered = discovered,
-                    savedHost = creds.host,
-                    savedPort = creds.port,
-                    lastFailureWasRefused = lastFailureWasRefused,
-                    consecutiveSavedPortFailures = consecutiveSavedPortFailures,
-                    nowMs = nowMs,
-                    lastSavedPortAttemptMs = lastSavedPortAttemptMs,
-                )
-            ) {
-                is ReconnectTargetDecision.Connect -> {
-                    if (decision.fromNsd) {
-                        DiagnosticsLog.record("Conn", "NSD resolved ${decision.host}:${decision.port} (net=$netId)")
-                        consecutiveSavedPortFailures = 0
-                        lastFailureWasRefused = false
-                        lastSavedPortAttemptMs = 0L
-                        store.updateHostPort(decision.host, decision.port)
-                    } else {
-                        consecutiveSavedPortFailures += 1
-                        lastSavedPortAttemptMs = nowMs
-                        DiagnosticsLog.record(
-                            "Conn",
-                            "NSD timed out/empty; probing saved ${decision.host}:${decision.port} (#$consecutiveSavedPortFailures, net=$netId)",
-                        )
-                    }
+        // Run NSD in parallel under the battery-safe NSD policy (continuous first 60s, then 7s/min)
+        if (NsdPolicy.shouldStartNsdWindow(outageDurationMs, msSinceLastNsd, isNsdRunning)) {
+            isNsdRunning = true
+            lastNsdWindowStartMs = nowMs
+            val windowMs = NsdPolicy.windowDurationMs(outageDurationMs)
+            nsdDiscovery.discoverMac(creds.macDeviceId, timeoutMs = windowMs) { discovered ->
+                isNsdRunning = false
+                if (isStopping || discovered == null) return@discoverMac
+                store.updateHostPort(discovered.host, discovered.port)
+                val newTarget = "${discovered.host}:${discovered.port}"
+                if (_status.value.phase != ConnectionPhase.CONNECTED && currentAttemptTarget != newTarget) {
+                    DiagnosticsLog.record("Conn", "NSD resolved $newTarget in parallel; switching immediately")
                     openWebSocket(
-                        host = decision.host,
-                        port = decision.port,
+                        host = discovered.host,
+                        port = discovered.port,
                         fingerprint = creds.certFingerprint,
                         macName = creds.macDeviceName,
                         pairToken = null,
                         deviceSecret = creds.deviceSecret,
                     )
-                }
-
-                ReconnectTargetDecision.WaitForNsd -> {
-                    DiagnosticsLog.record(
-                        "Conn",
-                        "Skipping stale saved port ${creds.host}:${creds.port} (refused=$lastFailureWasRefused, savedFails=$consecutiveSavedPortFailures); waiting for NSD",
-                    )
-                    scheduleReconnect(immediate = false, reason = "waiting_for_nsd")
                 }
             }
         }
@@ -572,6 +562,7 @@ class EcoSyncService : Service() {
         heartbeat.reset()
 
         val target = "$host:$port"
+        currentAttemptTarget = target
         val netId = activeWifiNetwork?.networkHandle?.toString() ?: "none"
         updateStatus(ConnectionPhase.CONNECTING, "Connecting to $target", macName)
         DiagnosticsLog.record("WS", "Connecting to wss://$target (net=$netId)")
@@ -654,10 +645,9 @@ class EcoSyncService : Service() {
                     return
                 }
                 val failureClass = SocketFailureClassifier.classify(t)
-                lastFailureWasRefused = (failureClass == "refused")
-                val msg = t.message ?: t.javaClass.simpleName
-                DiagnosticsLog.record("WS", "Failure [class=$failureClass] target=$target net=$netId err=$msg")
-                handleDisconnect("$failureClass: $msg")
+                val causes = SocketFailureClassifier.describeCauseChain(t)
+                DiagnosticsLog.record("WS", "Failure [class=$failureClass] target=$target net=$netId causes=$causes")
+                handleDisconnect("$failureClass: ${t.message ?: t.javaClass.simpleName}")
             }
         })
     }
@@ -693,12 +683,14 @@ class EcoSyncService : Service() {
                         pendingQrPair = null
                         DiagnosticsLog.record("Pair", "Initial pair_ok; stored deviceSecret")
                     } else {
-                        DiagnosticsLog.record("Pair", "Reconnect pair_ok from ${pairOk.deviceName}")
+                        store.updateHostPort(host, port)
+                        DiagnosticsLog.record("Pair", "Reconnect pair_ok from ${pairOk.deviceName} ($host:$port)")
                     }
                     backoffAttempt = 0
-                    lastFailureWasRefused = false
-                    consecutiveSavedPortFailures = 0
-                    lastSavedPortAttemptMs = 0L
+                    outageStartMs = 0L
+                    lastNsdWindowStartMs = 0L
+                    nsdDiscovery.stop()
+                    isNsdRunning = false
                     acquireWifiLock()
                     updateStatus(
                         phase = ConnectionPhase.CONNECTED,
@@ -706,6 +698,7 @@ class EcoSyncService : Service() {
                         pairedMacName = pairOk.deviceName,
                         backoffAttempt = 0,
                         deviceControlError = null,
+                        isUnreachable = false,
                     )
                     updateConnectedNotification()
                     val initialState = deviceControlManager.currentState()
@@ -949,6 +942,7 @@ class EcoSyncService : Service() {
             detail = "Disconnected ($reason). Retrying in ${delayMs / 1000}s",
             pairedMacName = creds.macDeviceName,
             backoffAttempt = backoffAttempt,
+            isUnreachable = backoffAttempt >= 3,
         )
 
         reconnectFuture = scheduler.schedule(
@@ -1134,6 +1128,7 @@ class EcoSyncService : Service() {
         macBatteryPercent: Int? = _status.value.macBatteryPercent,
         macIsCharging: Boolean = _status.value.macIsCharging,
         deviceControlError: String? = _status.value.deviceControlError,
+        isUnreachable: Boolean = _status.value.isUnreachable,
     ) {
         _status.value = ServiceStatusSnapshot(
             phase = phase,
@@ -1152,6 +1147,7 @@ class EcoSyncService : Service() {
             macBatteryPercent = macBatteryPercent,
             macIsCharging = macIsCharging,
             deviceControlError = deviceControlError,
+            isUnreachable = isUnreachable,
         )
     }
 

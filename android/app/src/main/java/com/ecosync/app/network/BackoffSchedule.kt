@@ -12,31 +12,25 @@ object BackoffSchedule {
     }
 }
 
-sealed class ReconnectTargetDecision {
-    data class Connect(val host: String, val port: Int, val fromNsd: Boolean) : ReconnectTargetDecision()
-    data object WaitForNsd : ReconnectTargetDecision()
-}
+object NsdPolicy {
+    const val CONTINUOUS_OUTAGE_MS = 60_000L
+    const val PERIODIC_WINDOW_MS = 7_000L
+    const val PERIODIC_INTERVAL_MS = 60_000L
 
-object ReconnectTargetPolicy {
-    const val DEFAULT_SAVED_PORT_PROBE_COOLDOWN_MS = 45_000L
-
-    fun decide(
-        discovered: DiscoveredHost?,
-        savedHost: String,
-        savedPort: Int,
-        lastFailureWasRefused: Boolean,
-        consecutiveSavedPortFailures: Int,
-        nowMs: Long,
-        lastSavedPortAttemptMs: Long,
-        probeCooldownMs: Long = DEFAULT_SAVED_PORT_PROBE_COOLDOWN_MS,
-    ): ReconnectTargetDecision {
-        if (discovered != null) {
-            return ReconnectTargetDecision.Connect(discovered.host, discovered.port, fromNsd = true)
-        }
-        val needsSlowCooldown = lastFailureWasRefused || consecutiveSavedPortFailures >= 1
-        if (needsSlowCooldown && lastSavedPortAttemptMs > 0L && (nowMs - lastSavedPortAttemptMs) < probeCooldownMs) {
-            return ReconnectTargetDecision.WaitForNsd
-        }
-        return ReconnectTargetDecision.Connect(savedHost, savedPort, fromNsd = false)
+    fun shouldStartNsdWindow(
+        outageDurationMs: Long,
+        msSinceLastNsdWindow: Long,
+        isNsdCurrentlyRunning: Boolean,
+    ): Boolean {
+        if (isNsdCurrentlyRunning) return false
+        if (outageDurationMs < CONTINUOUS_OUTAGE_MS) return true
+        return msSinceLastNsdWindow >= PERIODIC_INTERVAL_MS
     }
+
+    fun windowDurationMs(outageDurationMs: Long): Long =
+        if (outageDurationMs < CONTINUOUS_OUTAGE_MS) {
+            (CONTINUOUS_OUTAGE_MS - outageDurationMs).coerceAtLeast(PERIODIC_WINDOW_MS)
+        } else {
+            PERIODIC_WINDOW_MS
+        }
 }

@@ -673,87 +673,50 @@ class EcoSyncSpikeTest {
     }
 
     @Test
-    fun socketFailureClassifierDistinguishesRefusedTimeoutTlsAndClosed() {
-        assertEquals("refused", com.ecosync.app.diagnostics.SocketFailureClassifier.classify(java.net.ConnectException("Connection refused")))
-        assertEquals("timeout", com.ecosync.app.diagnostics.SocketFailureClassifier.classify(java.net.SocketTimeoutException("connect timed out")))
-        assertEquals("TLS", com.ecosync.app.diagnostics.SocketFailureClassifier.classify(javax.net.ssl.SSLHandshakeException("Pin mismatch")))
-        assertEquals("closed", com.ecosync.app.diagnostics.SocketFailureClassifier.classify(java.io.EOFException("EOF")))
+    fun socketFailureClassifierDistinguishesRefusedNoRouteTimeoutTlsAndClosed() {
+        assertEquals(
+            "refused",
+            com.ecosync.app.diagnostics.SocketFailureClassifier.classify(
+                java.net.ConnectException("Connection refused (ECONNREFUSED)"),
+            ),
+        )
+        // 3-second ConnectException wrapping NoRouteToHostException / ENETUNREACH must NOT be "refused"
+        val noRoute = java.net.ConnectException("Failed to connect to /10.78.254.141:8765").apply {
+            initCause(java.net.NoRouteToHostException("EHOSTUNREACH (No route to host)"))
+        }
+        assertEquals("network_not_ready", com.ecosync.app.diagnostics.SocketFailureClassifier.classify(noRoute))
+        assertEquals(
+            "network_not_ready",
+            com.ecosync.app.diagnostics.SocketFailureClassifier.classify(
+                java.net.ConnectException("Failed to connect to /10.78.254.141:8765"),
+            ),
+        )
+        assertEquals(
+            "timeout",
+            com.ecosync.app.diagnostics.SocketFailureClassifier.classify(java.net.SocketTimeoutException("connect timed out")),
+        )
+        assertEquals(
+            "TLS",
+            com.ecosync.app.diagnostics.SocketFailureClassifier.classify(javax.net.ssl.SSLHandshakeException("Pin mismatch")),
+        )
+        assertEquals(
+            "closed",
+            com.ecosync.app.diagnostics.SocketFailureClassifier.classify(java.io.EOFException("EOF")),
+        )
     }
 
     @Test
-    fun reconnectTargetPolicyUsesNsdWhenAvailableAndProbesSavedPortSlowlyWhenBlocked() {
-        val baseTime = 1_000_000L
+    fun parallelNsdPolicyAndCaseInsensitiveDeviceIdMatch() {
+        // Battery-safe NSD policy: continuous during first 60s of outage, then 7s every 60s
+        assertTrue(com.ecosync.app.network.NsdPolicy.shouldStartNsdWindow(outageDurationMs = 0L, msSinceLastNsdWindow = Long.MAX_VALUE, isNsdCurrentlyRunning = false))
+        assertFalse(com.ecosync.app.network.NsdPolicy.shouldStartNsdWindow(outageDurationMs = 10_000L, msSinceLastNsdWindow = 5_000L, isNsdCurrentlyRunning = true))
+        assertFalse(com.ecosync.app.network.NsdPolicy.shouldStartNsdWindow(outageDurationMs = 70_000L, msSinceLastNsdWindow = 20_000L, isNsdCurrentlyRunning = false))
+        assertTrue(com.ecosync.app.network.NsdPolicy.shouldStartNsdWindow(outageDurationMs = 70_000L, msSinceLastNsdWindow = 60_000L, isNsdCurrentlyRunning = false))
+        assertEquals(7_000L, com.ecosync.app.network.NsdPolicy.windowDurationMs(outageDurationMs = 70_000L))
 
-        // 1. NSD never resolves, but saved address is valid -> connects on first attempt
-        val firstAttempt = com.ecosync.app.network.ReconnectTargetPolicy.decide(
-            discovered = null,
-            savedHost = "10.0.0.5",
-            savedPort = 8765,
-            lastFailureWasRefused = false,
-            consecutiveSavedPortFailures = 0,
-            nowMs = baseTime,
-            lastSavedPortAttemptMs = 0L,
-        )
-        assertEquals(
-            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.5", 8765, fromNsd = false),
-            firstAttempt,
-        )
-
-        // 2. Saved port refused, then NSD resolves a new port -> must use the new port immediately
-        val nsdNewPort = com.ecosync.app.network.ReconnectTargetPolicy.decide(
-            discovered = com.ecosync.app.network.DiscoveredHost("10.0.0.5", 55555),
-            savedHost = "10.0.0.5",
-            savedPort = 8765,
-            lastFailureWasRefused = true,
-            consecutiveSavedPortFailures = 1,
-            nowMs = baseTime + 2_000L,
-            lastSavedPortAttemptMs = baseTime,
-        )
-        assertEquals(
-            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.5", 55555, fromNsd = true),
-            nsdNewPort,
-        )
-
-        // 3. Saved port refused and NSD never resolves -> must wait during 45s cooldown, then probe again (never give up)
-        val withinCooldown = com.ecosync.app.network.ReconnectTargetPolicy.decide(
-            discovered = null,
-            savedHost = "10.0.0.5",
-            savedPort = 8765,
-            lastFailureWasRefused = true,
-            consecutiveSavedPortFailures = 1,
-            nowMs = baseTime + 15_000L,
-            lastSavedPortAttemptMs = baseTime,
-        )
-        assertEquals(com.ecosync.app.network.ReconnectTargetDecision.WaitForNsd, withinCooldown)
-
-        val afterCooldown = com.ecosync.app.network.ReconnectTargetPolicy.decide(
-            discovered = null,
-            savedHost = "10.0.0.5",
-            savedPort = 8765,
-            lastFailureWasRefused = true,
-            consecutiveSavedPortFailures = 1,
-            nowMs = baseTime + 45_000L,
-            lastSavedPortAttemptMs = baseTime,
-        )
-        assertEquals(
-            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.5", 8765, fromNsd = false),
-            afterCooldown,
-        )
-
-        // And still prefers NSD even after multiple saved-port failures
-        val laterNsd = com.ecosync.app.network.ReconnectTargetPolicy.decide(
-            discovered = com.ecosync.app.network.DiscoveredHost("10.0.0.9", 8765),
-            savedHost = "10.0.0.5",
-            savedPort = 8765,
-            lastFailureWasRefused = true,
-            consecutiveSavedPortFailures = 4,
-            nowMs = baseTime + 50_000L,
-            lastSavedPortAttemptMs = baseTime + 45_000L,
-        )
-        assertEquals(
-            com.ecosync.app.network.ReconnectTargetDecision.Connect("10.0.0.9", 8765, fromNsd = true),
-            laterNsd,
-        )
+        // Case-insensitive UUID match in NsdMatcher
+        val txt = mapOf("deviceId" to "7B2F78B9-B544-4A0F-ABAF-F5CB420D0528".toByteArray())
+        assertTrue(com.ecosync.app.network.NsdMatcher.matchesDeviceId(txt, "7b2f78b9-b544-4a0f-abaf-f5cb420d0528"))
     }
 
     @Test
@@ -783,7 +746,7 @@ class EcoSyncSpikeTest {
             } else {
                 backoffAttempt += 1
                 val cls = com.ecosync.app.diagnostics.SocketFailureClassifier.classify(
-                    java.net.ConnectException("Failed to connect to $targetHost:$targetPort"),
+                    java.net.ConnectException("Connection refused (ECONNREFUSED) $targetHost:$targetPort"),
                 )
                 events.add("fail:$cls:$targetHost:$targetPort:net=$activeNetId")
                 cls

@@ -62,14 +62,50 @@ object DiagnosticsLog {
 }
 
 object SocketFailureClassifier {
-    fun classify(t: Throwable): String {
-        val msg = t.message?.lowercase().orEmpty()
-        return when {
-            t is java.net.SocketTimeoutException -> "timeout"
-            t is java.net.ConnectException || msg.contains("econnrefused") || msg.contains("connection refused") -> "refused"
-            t is javax.net.ssl.SSLException || t is java.security.cert.CertificateException -> "TLS"
-            t is java.io.EOFException || msg.contains("closed") || msg.contains("reset") || msg.contains("broken pipe") -> "closed"
-            else -> "other(${t.javaClass.simpleName})"
+    fun describeCauseChain(t: Throwable): String {
+        val parts = mutableListOf<String>()
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 6) {
+            parts.add("${cur.javaClass.simpleName}:${cur.message ?: ""}")
+            cur = cur.cause
+            depth += 1
         }
+        return parts.joinToString(" <- ")
+    }
+
+    fun classify(t: Throwable): String {
+        var cur: Throwable? = t
+        var depth = 0
+        var sawConnectException = false
+        while (cur != null && depth < 6) {
+            val msg = cur.message?.lowercase().orEmpty()
+            when {
+                cur is java.net.NoRouteToHostException ||
+                    msg.contains("ehostunreach") ||
+                    msg.contains("enetunreach") ||
+                    msg.contains("network is unreachable") ||
+                    msg.contains("no route to host") -> return "network_not_ready"
+
+                cur is java.net.SocketTimeoutException ||
+                    msg.contains("timed out") -> return "timeout"
+
+                cur is javax.net.ssl.SSLException ||
+                    cur is java.security.cert.CertificateException -> return "TLS"
+
+                msg.contains("econnrefused") ||
+                    msg.contains("connection refused") -> return "refused"
+
+                cur is java.io.EOFException ||
+                    msg.contains("closed") ||
+                    msg.contains("reset") ||
+                    msg.contains("broken pipe") -> return "closed"
+
+                cur is java.net.ConnectException -> sawConnectException = true
+            }
+            cur = cur.cause
+            depth += 1
+        }
+        return if (sawConnectException) "network_not_ready" else "other(${t.javaClass.simpleName})"
     }
 }

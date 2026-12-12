@@ -17,10 +17,14 @@ data class DiscoveredHost(
 object NsdMatcher {
     const val SERVICE_TYPE = "_ecosync._tcp."
 
+    fun decodeDeviceId(txtAttributes: Map<String, ByteArray?>): String? {
+        val raw = txtAttributes["deviceId"] ?: return null
+        return String(raw, Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+    }
+
     fun matchesDeviceId(txtAttributes: Map<String, ByteArray?>, expectedMacDeviceId: String): Boolean {
-        val raw = txtAttributes["deviceId"] ?: return false
-        val value = String(raw, Charsets.UTF_8).trim()
-        return value == expectedMacDeviceId
+        val value = decodeDeviceId(txtAttributes) ?: return false
+        return value.equals(expectedMacDeviceId.trim(), ignoreCase = true)
     }
 }
 
@@ -66,6 +70,10 @@ class NsdDiscovery(context: Context) {
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (!isRunning.get() || completed.get()) return
+                DiagnosticsLog.record(
+                    "NSD",
+                    "Service found name=${serviceInfo.serviceName} type=${serviceInfo.serviceType}",
+                )
                 resolveService(serviceInfo, expectedMacDeviceId) { match ->
                     if (match != null) {
                         DiagnosticsLog.record("NSD", "Matched Mac deviceId via mDNS -> ${match.host}:${match.port}")
@@ -117,6 +125,7 @@ class NsdDiscovery(context: Context) {
                 executor,
                 object : NsdManager.ServiceInfoCallback {
                     override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
+                        DiagnosticsLog.record("NSD", "ServiceInfoCallback registration failed code=$errorCode")
                         onMatch(null)
                     }
 
@@ -124,11 +133,17 @@ class NsdDiscovery(context: Context) {
                         val attrs = updated.attributes
                         val hostAddr = updated.hostAddresses.firstOrNull { !it.isLoopbackAddress }?.hostAddress
                         val port = updated.port
+                        val decodedId = NsdMatcher.decodeDeviceId(attrs)
+                        val isMatch = NsdMatcher.matchesDeviceId(attrs, expectedMacDeviceId)
+                        DiagnosticsLog.record(
+                            "NSD",
+                            "Resolved(API34+) host=${hostAddr ?: "null"} port=$port txtKeys=${attrs.keys.sorted()} decodedId=${decodedId?.take(8) ?: "null"} expected=${expectedMacDeviceId.take(8)} match=$isMatch",
+                        )
                         try {
                             nsdManager.unregisterServiceInfoCallback(this)
                         } catch (_: Exception) {
                         }
-                        if (NsdMatcher.matchesDeviceId(attrs, expectedMacDeviceId) && hostAddr != null && port > 0) {
+                        if (isMatch && hostAddr != null && port > 0) {
                             onMatch(DiscoveredHost(hostAddr, port))
                         } else {
                             onMatch(null)
@@ -144,13 +159,20 @@ class NsdDiscovery(context: Context) {
                 serviceInfo,
                 object : NsdManager.ResolveListener {
                     override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                        DiagnosticsLog.record("NSD", "Resolve failed name=${info.serviceName} code=$errorCode")
                         onMatch(null)
                     }
 
                     override fun onServiceResolved(resolved: NsdServiceInfo) {
                         val hostAddr = resolved.host?.hostAddress
                         val port = resolved.port
-                        if (NsdMatcher.matchesDeviceId(resolved.attributes, expectedMacDeviceId) && hostAddr != null && port > 0) {
+                        val decodedId = NsdMatcher.decodeDeviceId(resolved.attributes)
+                        val isMatch = NsdMatcher.matchesDeviceId(resolved.attributes, expectedMacDeviceId)
+                        DiagnosticsLog.record(
+                            "NSD",
+                            "Resolved(legacy) host=${hostAddr ?: "null"} port=$port txtKeys=${resolved.attributes.keys.sorted()} decodedId=${decodedId?.take(8) ?: "null"} expected=${expectedMacDeviceId.take(8)} match=$isMatch",
+                        )
+                        if (isMatch && hostAddr != null && port > 0) {
                             onMatch(DiscoveredHost(hostAddr, port))
                         } else {
                             onMatch(null)

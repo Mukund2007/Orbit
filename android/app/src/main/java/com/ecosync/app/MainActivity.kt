@@ -383,6 +383,13 @@ private fun EcoSyncAppScreen(
                         onSetMacMuted = { muted -> service?.setMacMuted(muted) },
                         onSetMacBrightness = { value -> service?.setMacBrightness(value) },
                         onReconnect = { service?.reconnectNow() },
+                        onRescanQr = {
+                            launchQrScanner(
+                                activity = activity,
+                                onSuccess = { qr -> service?.startQrPairing(qr) },
+                                onError = { msg -> qrError = msg },
+                            )
+                        },
                         onUnpair = { service?.unpair() },
                     )
                 }
@@ -572,6 +579,7 @@ private fun StatusScreen(
     onSetMacMuted: (Boolean) -> Unit,
     onSetMacBrightness: (Double) -> Unit,
     onReconnect: () -> Unit,
+    onRescanQr: () -> Unit,
     onUnpair: () -> Unit,
 ) {
     val isConnected = snapshot.phase == ConnectionPhase.CONNECTED
@@ -707,6 +715,31 @@ private fun StatusScreen(
                         .padding(vertical = 8.dp),
                 ) {
                     Text("Set Companion Wallpaper")
+                }
+            }
+        }
+
+        // Unreachable Mac Banner
+        if (snapshot.isUnreachable && !isConnected) {
+            OutlinedCard(
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Can't reach your Mac. Make sure both are on the same Wi-Fi",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onReconnect) { Text("Retry") }
+                        OutlinedButton(onClick = onRescanQr) { Text("Scan QR again") }
+                    }
                 }
             }
         }
