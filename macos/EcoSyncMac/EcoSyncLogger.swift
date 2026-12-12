@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct EcoSyncLogEntry: Identifiable {
     let id = UUID()
@@ -15,6 +16,7 @@ enum EcoSyncLogger {
     private static let lock = NSLock()
     private static var entries: [EcoSyncLogEntry] = []
     private static let maxEntries = 50
+    private static var loggers: [String: Logger] = [:]
     static var onNewEntry: (@Sendable () -> Void)?
 
     private static let formatter: ISO8601DateFormatter = {
@@ -30,12 +32,19 @@ enum EcoSyncLogger {
         print(entry.formatted)
         fflush(stdout)
 
-        lock.withLock {
+        let logger: Logger = lock.withLock {
             entries.append(entry)
             if entries.count > maxEntries {
                 entries.removeFirst(entries.count - maxEntries)
             }
+            if let existing = loggers[category] {
+                return existing
+            }
+            let created = Logger(subsystem: "com.ecosync.mac", category: category)
+            loggers[category] = created
+            return created
         }
+        logger.log("[\(category, privacy: .public)] \(message, privacy: .private)")
         onNewEntry?()
     }
 

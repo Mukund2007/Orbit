@@ -3,6 +3,38 @@ import Network
 import Security
 import AppKit
 
+struct RestartDecision: Equatable {
+    let shouldRestart: Bool
+    let reason: String
+}
+
+enum ListenerRestartPolicy {
+    static func evaluatePathUpdate(
+        pathSatisfied: Bool,
+        listenerIsReady: Bool,
+        previousAddresses: Set<String>,
+        currentAddresses: Set<String>
+    ) -> RestartDecision {
+        if !listenerIsReady {
+            return RestartDecision(shouldRestart: true, reason: "listener not ready")
+        }
+        if !pathSatisfied {
+            return RestartDecision(shouldRestart: false, reason: "path unsatisfied and listener ready")
+        }
+        if currentAddresses != previousAddresses {
+            return RestartDecision(shouldRestart: true, reason: "addresses changed")
+        }
+        return RestartDecision(shouldRestart: false, reason: "addresses unchanged")
+    }
+
+    static func evaluateWake(listenerIsReady: Bool) -> RestartDecision {
+        if !listenerIsReady {
+            return RestartDecision(shouldRestart: true, reason: "listener not ready")
+        }
+        return RestartDecision(shouldRestart: false, reason: "listener already ready")
+    }
+}
+
 final class EcoSyncServer: @unchecked Sendable {
     struct Configuration {
         var preferredPort: UInt16 = EcoSyncProtocol.preferredPort
@@ -29,7 +61,8 @@ final class EcoSyncServer: @unchecked Sendable {
     private var pathMonitor: NWPathMonitor?
     private var hasSeenInitialPath = false
     private var lastPathStatus: NWPath.Status = .unsatisfied
-    private var lastPrimaryIPv4: String?
+    private var lastWiFiIPv4Addresses: Set<String> = []
+    private(set) var isListenerReady: Bool = false
     private var wakeObserver: NSObjectProtocol?
     private var activeConnections: [ObjectIdentifier: ClientSession] = [:]
     private var pendingRestartWorkItem: DispatchWorkItem?
@@ -359,16 +392,18 @@ final class EcoSyncServer: @unchecked Sendable {
             )
         }
 
-        newListener.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        newListener.stateUpdateHandler = { [weak self, weak newListener] state in
+            guard let self, let newListener, self.listener === newListener else { return }
             switch state {
             case .ready:
                 let port = newListener.port?.rawValue ?? 0
                 self.boundPort = port
+                self.isListenerReady = true
                 EcoSyncLogger.log("Server", "NWListener ready on *:\(port) (restartCount=\(self.restartCount), TLS 1.3 + WebSocket)")
                 self.onBoundPortChange?(port)
                 onResult?(nil)
             case .failed(let err):
+                self.isListenerReady = false
                 EcoSyncLogger.log("Server", "NWListener failed (restartCount=\(self.restartCount), port=\(self.boundPort)): \(err)")
                 if let onResult {
                     onResult(err)
@@ -378,6 +413,7 @@ final class EcoSyncServer: @unchecked Sendable {
                     try? self.startListenerLocked(usePreferredPort: false, readySem: nil, onResult: nil)
                 }
             case .cancelled:
+                self.isListenerReady = false
                 EcoSyncLogger.log("Server", "NWListener cancelled")
             default:
                 break
@@ -393,6 +429,7 @@ final class EcoSyncServer: @unchecked Sendable {
     }
 
     private func stopListenerLocked() {
+        isListenerReady = false
         for session in activeConnections.values {
             session.sendErrorAndClose(code: "SERVER_RESTART", message: "Listener restarting")
         }
@@ -408,31 +445,23 @@ final class EcoSyncServer: @unchecked Sendable {
         hasSeenInitialPath = false
         monitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            let currentIP = QRCodeGenerator.primaryWiFiIPv4()
+            let currentAddresses = Self.wifiIPv4Addresses()
             if !self.hasSeenInitialPath {
                 self.hasSeenInitialPath = true
                 self.lastPathStatus = path.status
-                self.lastPrimaryIPv4 = currentIP
-                EcoSyncLogger.log("Monitor", "Initial Wi-Fi path status=\(path.status) ip=\(currentIP ?? "none")")
+                self.lastWiFiIPv4Addresses = currentAddresses
+                EcoSyncLogger.log("Monitor", "Initial Wi-Fi path status=\(path.status) addresses=\(currentAddresses.sorted())")
                 return
             }
 
-            let prevStatus = self.lastPathStatus
-            let prevIP = self.lastPrimaryIPv4
+            let prevAddresses = self.lastWiFiIPv4Addresses
             self.lastPathStatus = path.status
-            self.lastPrimaryIPv4 = currentIP
-
-            guard path.status == .satisfied else {
-                EcoSyncLogger.log("Monitor", "Wi-Fi path status=\(path.status); waiting for satisfied")
-                return
-            }
-
-            let recoveredFromDrop = (prevStatus != .satisfied)
-            let ipChanged = (currentIP != prevIP)
-            if recoveredFromDrop || ipChanged {
-                EcoSyncLogger.log("Monitor", "Wi-Fi path changed (recovered=\(recoveredFromDrop), ipChanged=\(ipChanged)); restarting listener")
-                self.restartListener()
-            }
+            self.lastWiFiIPv4Addresses = currentAddresses
+            self.handlePathEvaluationLocked(
+                pathSatisfied: path.status == .satisfied,
+                previousAddresses: prevAddresses,
+                currentAddresses: currentAddresses
+            )
         }
         monitor.start(queue: queue)
         self.pathMonitor = monitor
@@ -442,9 +471,84 @@ final class EcoSyncServer: @unchecked Sendable {
             object: nil,
             queue: nil
         ) { [weak self] _ in
-            EcoSyncLogger.log("Monitor", "Mac woke from sleep; restarting listener")
-            self?.restartListener()
+            guard let self else { return }
+            self.queue.async { [weak self] in
+                self?.handleWakeLocked()
+            }
         }
+    }
+
+    func handlePathEvaluationLocked(
+        pathSatisfied: Bool,
+        previousAddresses: Set<String>,
+        currentAddresses: Set<String>
+    ) {
+        let decision = ListenerRestartPolicy.evaluatePathUpdate(
+            pathSatisfied: pathSatisfied,
+            listenerIsReady: isListenerReady,
+            previousAddresses: previousAddresses,
+            currentAddresses: currentAddresses
+        )
+        EcoSyncLogger.log("Monitor", "path update: restart=\(decision.shouldRestart), reason=\(decision.reason)")
+        if decision.shouldRestart {
+            restartListener()
+        }
+    }
+
+    func handleWakeLocked() {
+        let decision = ListenerRestartPolicy.evaluateWake(listenerIsReady: isListenerReady)
+        EcoSyncLogger.log("Monitor", "wake: restart=\(decision.shouldRestart), reason=\(decision.reason)")
+        if decision.shouldRestart {
+            restartListener()
+        }
+    }
+
+    func evaluatePathForTesting(
+        pathSatisfied: Bool,
+        previousAddresses: Set<String>,
+        currentAddresses: Set<String>
+    ) {
+        queue.sync {
+            handlePathEvaluationLocked(
+                pathSatisfied: pathSatisfied,
+                previousAddresses: previousAddresses,
+                currentAddresses: currentAddresses
+            )
+        }
+    }
+
+    func simulateFailedListenerForTesting() {
+        queue.sync {
+            isListenerReady = false
+        }
+    }
+
+    static func wifiIPv4Addresses() -> Set<String> {
+        var result: Set<String> = []
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return result }
+        defer { freeifaddrs(ifaddr) }
+
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = ptr {
+            let flags = Int32(current.pointee.ifa_flags)
+            let isUp = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
+            let isLoopback = (flags & IFF_LOOPBACK) != 0
+            if isUp, !isLoopback, let addr = current.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: current.pointee.ifa_name)
+                if name.hasPrefix("en") {
+                    var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                        let ip = String(cString: host)
+                        if !ip.isEmpty {
+                            result.insert(ip)
+                        }
+                    }
+                }
+            }
+            ptr = current.pointee.ifa_next
+        }
+        return result
     }
 
     private func stopMonitorsLocked() {

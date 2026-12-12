@@ -1388,6 +1388,130 @@ final class EcoSyncServerTests: XCTestCase {
             "EcoSync-7b2f78b9"
         )
     }
+
+    func testRestartPolicyDoesNotRestartWhenAddressesUnchangedAndListenerReady() async throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0.05
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        XCTAssertTrue(server.isListenerReady)
+        server.evaluatePathForTesting(
+            pathSatisfied: true,
+            previousAddresses: ["10.78.254.141"],
+            currentAddresses: ["10.78.254.141"]
+        )
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(server.restartCount, 0)
+    }
+
+    func testRestartPolicyRestartsWhenAddressesChangeOrListenerFailed() async throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0.05
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        server.evaluatePathForTesting(
+            pathSatisfied: true,
+            previousAddresses: ["10.78.254.141"],
+            currentAddresses: ["10.78.254.200"]
+        )
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertEqual(server.restartCount, 1)
+
+        server.simulateFailedListenerForTesting()
+        server.evaluatePathForTesting(
+            pathSatisfied: true,
+            previousAddresses: ["10.78.254.200"],
+            currentAddresses: ["10.78.254.200"]
+        )
+        try await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertEqual(server.restartCount, 2)
+        XCTAssertTrue(server.isListenerReady)
+    }
+
+    func testStopListenerSendsServerRestartErrorBeforeClosing() async throws {
+        let store = makeStore()
+        var config = EcoSyncServer.Configuration()
+        config.preferredPort = 0
+        config.enableSystemMonitors = false
+        config.enableBonjour = false
+        config.restartDebounceInterval = 0.05
+
+        let server = EcoSyncServer(
+            identity: certBundle.identity,
+            fingerprint: certBundle.fingerprint,
+            pairingStore: store,
+            config: config
+        )
+        try server.start()
+        defer { server.stop() }
+
+        let (client, _) = try await pairClient(server: server, store: store)
+        server.restartListener()
+
+        let err: Envelope<ErrorPayload> = try await client.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(err.type, .error)
+        XCTAssertEqual(err.payload.code, "SERVER_RESTART")
+        XCTAssertTrue(err.payload.fatal)
+        client.close()
+    }
+
+    func testSupersededSessionSendsSupersededErrorWithoutFlapping() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+
+        let (client1, secret) = try await pairClient(server: server, store: store)
+        defer { client1.close() }
+
+        let client2 = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        defer { client2.close() }
+        try await client2.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "android-1",
+            deviceName: "Galaxy S23",
+            platform: "android",
+            appVersion: "0.1.0",
+            pairToken: nil,
+            deviceSecret: secret
+        )))
+
+        let ok2: Envelope<PairOkPayload> = try await client2.receive(Envelope<PairOkPayload>.self)
+        XCTAssertEqual(ok2.type, .pairOk)
+
+        let supersededErr: Envelope<ErrorPayload> = try await client1.receive(Envelope<ErrorPayload>.self)
+        XCTAssertEqual(supersededErr.type, .error)
+        XCTAssertEqual(supersededErr.payload.code, "SUPERSEDED")
+        XCTAssertTrue(supersededErr.payload.fatal)
+
+        // Verify client2 remains healthy and answers ping after client1 is superseded
+        try await client2.send(Envelope(type: .ping, payload: PingPayload(seq: 42)))
+        let pong: Envelope<PongPayload> = try await client2.receive(Envelope<PongPayload>.self)
+        XCTAssertEqual(pong.type, .pong)
+        XCTAssertEqual(pong.payload.seq, 42)
+    }
 }
 
 // MARK: - Test Loopback Client
