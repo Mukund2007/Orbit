@@ -120,6 +120,11 @@ data class ServiceStatusSnapshot(
     val macIsCharging: Boolean = false,
     val deviceControlError: String? = null,
     val isUnreachable: Boolean = false,
+    val macEndpoint: String? = null,
+    val mdnsEndpoint: String? = null,
+    val isPaused: Boolean = false,
+    val autoReconnectEnabled: Boolean = true,
+    val androidDeviceName: String = "",
 )
 
 class EcoSyncService : Service() {
@@ -195,7 +200,7 @@ class EcoSyncService : Service() {
                 DiagnosticsLog.record("Net", "Wi-Fi available net=${network.networkHandle}; resetting backoff")
                 outageStartMs = now
                 lastNsdWindowStartMs = 0L
-                if (store.loadPairedCredentials() != null && !isStopping) {
+                if (store.loadPairedCredentials() != null && !isStopping && !_status.value.isPaused) {
                     val networkSwitched = prevNetwork != null && changed
                     val shouldPreempt = networkSwitched || connectGuard.shouldPreemptForNetwork(network.networkHandle)
                     if (!shouldPreempt && (connectGuard.isInFlight() || activeSocket != null)) {
@@ -244,9 +249,12 @@ class EcoSyncService : Service() {
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedAutoSyncClip = prefs.getBoolean(KEY_AUTO_SYNC_CLIPBOARD, false)
         val savedMirrorNotif = prefs.getBoolean(KEY_MIRROR_NOTIFICATIONS, false)
+        val savedAutoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, true)
         updateStatus(
             autoSyncClipboard = savedAutoSyncClip,
             mirrorNotifications = savedMirrorNotif,
+            autoReconnectEnabled = savedAutoReconnect,
+            androidDeviceName = resolveAndroidDeviceName(),
         )
         fileTransferManager = AndroidFileTransferManager(
             context = applicationContext,
@@ -274,6 +282,7 @@ class EcoSyncService : Service() {
                 phase = ConnectionPhase.DISCONNECTED,
                 detail = "Saved pairing for ${saved.macDeviceName}",
                 pairedMacName = saved.macDeviceName,
+                macEndpoint = "${saved.host}:${saved.port}",
             )
         }
     }
@@ -290,7 +299,7 @@ class EcoSyncService : Service() {
             return START_STICKY
         }
 
-        if (pendingQrPair == null && store.loadPairedCredentials() != null && activeSocket == null && !connectGuard.isInFlight()) {
+        if (pendingQrPair == null && store.loadPairedCredentials() != null && activeSocket == null && !connectGuard.isInFlight() && !_status.value.isPaused) {
             connectWithDiscovery(isReconnect = true)
         }
         return START_STICKY
@@ -356,6 +365,7 @@ class EcoSyncService : Service() {
         nsdDiscovery.stop()
         pendingQrPair = qr
         retryState.onConnectSuccess()
+        updateStatus(isPaused = false, macEndpoint = "${qr.host}:${qr.port}")
         openWebSocket(
             host = qr.host,
             port = qr.port,
@@ -377,14 +387,81 @@ class EcoSyncService : Service() {
             return
         }
         if (store.loadPairedCredentials() == null) {
-            updateStatus(ConnectionPhase.IDLE, "Not paired yet")
+            updateStatus(phase = ConnectionPhase.IDLE, detail = "Not paired yet", isPaused = false)
             return
         }
+        updateStatus(isPaused = false)
         retryState.onConnectSuccess()
         cancelTimers()
         closeActiveSocket(1000, "manual_retry")
         connectGuard.reset()
         connectWithDiscovery(isReconnect = true)
+    }
+
+    fun setPaused(paused: Boolean) {
+        if (paused) {
+            DiagnosticsLog.record("Conn", "Connection paused by user")
+            updateStatus(
+                phase = ConnectionPhase.DISCONNECTED,
+                detail = "Paused",
+                isPaused = true,
+                isUnreachable = false,
+                backoffAttempt = 0,
+            )
+            cancelTimers()
+            nsdDiscovery.stop()
+            isNsdRunning = false
+            closeActiveSocket(1000, "paused")
+            connectGuard.reset()
+            releaseWifiLock()
+            updateNotification("Paused")
+        } else {
+            DiagnosticsLog.record("Conn", "Connection resumed by user")
+            updateStatus(isPaused = false)
+            if (store.loadPairedCredentials() != null) {
+                reconnectNow()
+            }
+        }
+    }
+
+    fun setAutoReconnect(enabled: Boolean) {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_AUTO_RECONNECT, enabled)
+            .apply()
+        updateStatus(autoReconnectEnabled = enabled)
+        DiagnosticsLog.record("Conn", "Auto re-connect set to $enabled")
+        if (enabled && !_status.value.isPaused && activeSocket == null && !connectGuard.isInFlight() && store.loadPairedCredentials() != null) {
+            scheduleReconnect(immediate = true, reason = "auto_reconnect_enabled")
+        }
+    }
+
+    fun setCustomDeviceName(name: String) {
+        val trimmed = name.trim().take(64)
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CUSTOM_DEVICE_NAME, trimmed)
+            .apply()
+        val resolved = resolveAndroidDeviceName()
+        updateStatus(androidDeviceName = resolved)
+        DiagnosticsLog.record("Device", "Updated Android display name")
+    }
+
+    private fun resolveAndroidDeviceName(): String {
+        val custom = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_CUSTOM_DEVICE_NAME, "")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (custom != null) return custom
+        val systemName = try {
+            android.provider.Settings.Global.getString(
+                contentResolver,
+                android.provider.Settings.Global.DEVICE_NAME,
+            )?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+        return systemName ?: Build.MODEL ?: "Android Device"
     }
 
     fun unpair() {
@@ -414,6 +491,9 @@ class EcoSyncService : Service() {
             phase = ConnectionPhase.IDLE,
             detail = "Unpaired",
             pairedMacName = null,
+            macEndpoint = null,
+            mdnsEndpoint = null,
+            isPaused = false,
             lastHeartbeatMs = null,
             lastLatencyMs = null,
             backoffAttempt = 0,
@@ -541,6 +621,7 @@ class EcoSyncService : Service() {
     // MARK: - Discovery & Connection
 
     private fun connectWithDiscovery(isReconnect: Boolean) {
+        if (_status.value.isPaused) return
         val creds = store.loadPairedCredentials() ?: return
         if (!hasLocalNetworkPermission()) {
             updateStatus(ConnectionPhase.PERMISSION_MISSING, "Local Network permission required", creds.macDeviceName)
@@ -599,7 +680,8 @@ class EcoSyncService : Service() {
                 }
                 store.updateHostPort(discovered.host, discovered.port)
                 val newTarget = "${discovered.host}:${discovered.port}"
-                if (_status.value.phase != ConnectionPhase.CONNECTED && currentAttemptTarget != newTarget) {
+                updateStatus(mdnsEndpoint = newTarget, macEndpoint = newTarget)
+                if (_status.value.phase != ConnectionPhase.CONNECTED && !_status.value.isPaused && currentAttemptTarget != newTarget) {
                     DiagnosticsLog.record("Conn", "NSD resolved $newTarget in parallel; switching immediately")
                     openWebSocket(
                         host = discovered.host,
@@ -670,15 +752,7 @@ class EcoSyncService : Service() {
 
                 val request = Request.Builder().url("wss://$target").build()
                 val androidId = store.getOrCreateAndroidDeviceId()
-                val systemName = try {
-                    android.provider.Settings.Global.getString(
-                        contentResolver,
-                        android.provider.Settings.Global.DEVICE_NAME,
-                    )?.trim()?.takeIf { it.isNotEmpty() }
-                } catch (_: Exception) {
-                    null
-                }
-                val androidName = systemName ?: Build.MODEL ?: "Android Device"
+                val androidName = resolveAndroidDeviceName()
 
                 activeSocket = client.newWebSocket(request, object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -797,6 +871,8 @@ class EcoSyncService : Service() {
                         phase = ConnectionPhase.CONNECTED,
                         detail = "Connected to ${pairOk.deviceName}",
                         pairedMacName = pairOk.deviceName,
+                        macEndpoint = "$host:$port",
+                        isPaused = false,
                         backoffAttempt = 0,
                         deviceControlError = null,
                         isUnreachable = false,
@@ -1093,6 +1169,22 @@ class EcoSyncService : Service() {
         overrideDelayMs: Long? = null,
     ) {
         if (isStopping || connectGuard.isInFlight() || activeSocket != null) return
+        if (_status.value.isPaused) {
+            updateStatus(phase = ConnectionPhase.DISCONNECTED, detail = "Paused", isUnreachable = false)
+            return
+        }
+        if (!_status.value.autoReconnectEnabled && !immediate) {
+            val creds = store.loadPairedCredentials() ?: return
+            updateNotification("Disconnected from ${creds.macDeviceName}")
+            updateStatus(
+                phase = ConnectionPhase.DISCONNECTED,
+                detail = "Disconnected ($reason)",
+                pairedMacName = creds.macDeviceName,
+                backoffAttempt = 0,
+                isUnreachable = false,
+            )
+            return
+        }
         reconnectFuture?.cancel(false)
         val (attempt, delayMs) = if (immediate) {
             retryState.backoffAttempt to 0L
@@ -1317,6 +1409,11 @@ class EcoSyncService : Service() {
         macIsCharging: Boolean = _status.value.macIsCharging,
         deviceControlError: String? = _status.value.deviceControlError,
         isUnreachable: Boolean = _status.value.isUnreachable,
+        macEndpoint: String? = _status.value.macEndpoint,
+        mdnsEndpoint: String? = _status.value.mdnsEndpoint,
+        isPaused: Boolean = _status.value.isPaused,
+        autoReconnectEnabled: Boolean = _status.value.autoReconnectEnabled,
+        androidDeviceName: String = _status.value.androidDeviceName,
     ) {
         _status.value = ServiceStatusSnapshot(
             phase = phase,
@@ -1336,6 +1433,11 @@ class EcoSyncService : Service() {
             macIsCharging = macIsCharging,
             deviceControlError = deviceControlError,
             isUnreachable = isUnreachable,
+            macEndpoint = macEndpoint,
+            mdnsEndpoint = mdnsEndpoint,
+            isPaused = isPaused,
+            autoReconnectEnabled = autoReconnectEnabled,
+            androidDeviceName = androidDeviceName,
         )
     }
 
@@ -1478,5 +1580,7 @@ class EcoSyncService : Service() {
         private const val PREFS_NAME = "ecosync_prefs"
         private const val KEY_AUTO_SYNC_CLIPBOARD = "auto_sync_clipboard"
         private const val KEY_MIRROR_NOTIFICATIONS = "mirror_notifications"
+        private const val KEY_AUTO_RECONNECT = "auto_reconnect"
+        private const val KEY_CUSTOM_DEVICE_NAME = "custom_device_name"
     }
 }
