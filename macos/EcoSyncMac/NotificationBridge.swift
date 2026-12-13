@@ -247,6 +247,81 @@ final class NotificationBridge {
         return trimmed.isEmpty ? "Unknown Caller" : trimmed
     }
 
+    static func scrubbedNotificationTitle(_ rawTitle: String, hideMessageContent: Bool) -> String {
+        let lines = rawTitle
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return "" }
+
+        let singleLine = lines
+            .joined(separator: " ")
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+
+        if containsSensitiveTitleContent(singleLine) {
+            return "Sensitive notification"
+        }
+        guard hideMessageContent else { return singleLine }
+
+        var candidate = lines[0]
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        if let colonRange = candidate.range(of: ": ") {
+            let prefix = String(candidate[..<colonRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if (1...40).contains(prefix.count), prefix.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) {
+                candidate = prefix
+            }
+        }
+        if containsSensitiveTitleContent(candidate) {
+            return "Sensitive notification"
+        }
+        if candidate.count > 64 {
+            return String(candidate.prefix(63)) + "…"
+        }
+        return candidate
+    }
+
+    private static func containsSensitiveTitleContent(_ title: String) -> Bool {
+        let lower = title.lowercased()
+        let sensitiveKeywords = [
+            "otp",
+            "one-time",
+            "one time",
+            "verification code",
+            "security code",
+            "passcode",
+            "login code",
+            "auth code",
+            "code is",
+            "your code",
+            "2fa",
+            "mfa",
+            "pin is",
+            "your pin",
+            "cvv",
+            "secret code",
+            "reset code",
+            "debited",
+            "credited",
+            "card ending",
+            "account balance",
+        ]
+        if sensitiveKeywords.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        if title.range(of: #"\b[A-Za-z]-\d{4,8}\b"#, options: .regularExpression) != nil {
+            return true
+        }
+        if title.range(
+            of: #"\b(?:code|pin|otp|passcode|token)\b[^0-9\n]{0,20}\b\d{4,8}\b|\b\d{4,8}\b[^A-Za-z0-9\n]{0,20}\b(?:code|pin|otp|passcode|token)\b"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil {
+            return true
+        }
+        return false
+    }
+
     func displayPayload(for payload: NotifPostPayload) -> NotifPostPayload {
         if payload.isCall {
             let title = Self.resolvedCallTitle(for: payload, showCallerIdentity: showCallerIdentity)
@@ -282,13 +357,17 @@ final class NotificationBridge {
                 callElapsedMs: payload.callElapsedMs
             )
         }
-        guard hideMessageContent else { return payload }
+        let safeTitle = Self.scrubbedNotificationTitle(payload.title, hideMessageContent: hideMessageContent)
+        let safeText = hideMessageContent ? "" : payload.text
+        if safeTitle == payload.title && safeText == payload.text {
+            return payload
+        }
         return NotifPostPayload(
             notifId: payload.notifId,
             packageName: payload.packageName,
             appName: payload.appName,
-            title: payload.title,
-            text: "",
+            title: safeTitle,
+            text: safeText,
             timestampMs: payload.timestampMs,
             canReply: payload.canReply,
             replyLabel: payload.replyLabel,

@@ -1378,6 +1378,46 @@ class EcoSyncSpikeTest {
         assertEquals("FREEZER", ProcessExitFormatter.reasonName(14))
         assertEquals("PACKAGE_UPDATED", ProcessExitFormatter.reasonName(16))
     }
+
+    @Test
+    fun notificationSanitizerScrubsOtpTitlesAndDropsRedactedTitleBeforeSending() {
+        val placeholder = "Sensitive notification content hidden"
+        assertFalse(
+            NotificationSanitizer.shouldMirror(
+                packageName = "com.google.android.apps.messaging",
+                isOngoing = false,
+                isGroupSummary = false,
+                isCall = false,
+                title = placeholder,
+                text = "",
+                isSecret = false,
+                redactedPlaceholder = placeholder,
+            ),
+        )
+        assertEquals(
+            "Sensitive notification",
+            NotificationSanitizer.scrubTitle("Your code is 482913", isCall = false),
+        )
+        assertEquals(
+            "Sensitive notification",
+            NotificationSanitizer.scrubTitle("482910 is your verification code", isCall = false),
+        )
+        assertEquals(
+            "Sensitive notification",
+            NotificationSanitizer.scrubTitle("G-482910 is your Google verification code", isCall = false),
+        )
+        assertEquals(
+            "Sensitive notification",
+            NotificationSanitizer.scrubTitle("Account balance debited Rs 500", isCall = false),
+        )
+        assertEquals(
+            "Alex Morgan",
+            NotificationSanitizer.scrubTitle("Alex\n   Morgan", isCall = false),
+        )
+        assertEquals("+1 415-555-0192", NotificationSanitizer.scrubTitle("+1 415-555-0192", isCall = false))
+        assertEquals("JZ-JioBal-S", NotificationSanitizer.scrubTitle("JZ-JioBal-S", isCall = false))
+        assertEquals("OTP Service", NotificationSanitizer.scrubTitle("OTP Service", isCall = true))
+    }
 }
 
 private class FakeX509Certificate(private val derBytes: ByteArray) : X509Certificate() {

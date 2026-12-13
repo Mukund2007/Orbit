@@ -302,6 +302,34 @@ data class LaunchAppPayload(
 
 object NotificationSanitizer {
     const val SELF_PACKAGE = "com.ecosync.app"
+    private const val SCRUBBED_SENSITIVE_TITLE = "Sensitive notification"
+    private val SENSITIVE_TITLE_KEYWORDS = listOf(
+        "otp",
+        "one-time",
+        "one time",
+        "verification code",
+        "security code",
+        "passcode",
+        "login code",
+        "auth code",
+        "code is",
+        "your code",
+        "2fa",
+        "mfa",
+        "pin is",
+        "your pin",
+        "cvv",
+        "secret code",
+        "reset code",
+        "debited",
+        "credited",
+        "card ending",
+        "account balance",
+    )
+    private val PREFIXED_OTP_REGEX = Regex("\\b[A-Za-z]-\\d{4,8}\\b")
+    private val CODE_DIGITS_REGEX = Regex(
+        "(?i)\\b(?:code|pin|otp|passcode|token)\\b[^0-9\\n]{0,20}\\b\\d{4,8}\\b|\\b\\d{4,8}\\b[^A-Za-z0-9\\n]{0,20}\\b(?:code|pin|otp|passcode|token)\\b",
+    )
 
     fun shouldMirror(
         packageName: String,
@@ -317,11 +345,45 @@ object NotificationSanitizer {
         if (isGroupSummary) return false
         if (isOngoing && !isCall) return false
         if (isSecret) return false
-        if (!redactedPlaceholder.isNullOrBlank() && text.contains(redactedPlaceholder, ignoreCase = true)) {
+        if (!redactedPlaceholder.isNullOrBlank() &&
+            (text.contains(redactedPlaceholder, ignoreCase = true) ||
+                title.contains(redactedPlaceholder, ignoreCase = true))
+        ) {
             return false
         }
         if (title.isBlank() && text.isBlank() && !isCall) return false
         return true
+    }
+
+    /**
+     * Normalizes notification titles and redacts OTP/sensitive phrases before leaving the device.
+     * Call notifications are kept intact so caller identity remains visible on Mac.
+     */
+    fun scrubTitle(title: String, isCall: Boolean = false): String {
+        val normalized = buildString(title.length) {
+            var lastWasSpace = true
+            for (ch in title) {
+                if (ch.isWhitespace() || ch.code < 0x20 || ch.code == 0x7F) {
+                    if (!lastWasSpace) {
+                        append(' ')
+                        lastWasSpace = true
+                    }
+                } else {
+                    append(ch)
+                    lastWasSpace = false
+                }
+            }
+        }.trim()
+        if (normalized.isEmpty()) return ""
+        if (isCall) return normalized
+        val lower = normalized.lowercase()
+        if (SENSITIVE_TITLE_KEYWORDS.any { lower.contains(it) } ||
+            PREFIXED_OTP_REGEX.containsMatchIn(normalized) ||
+            CODE_DIGITS_REGEX.containsMatchIn(normalized)
+        ) {
+            return SCRUBBED_SENSITIVE_TITLE
+        }
+        return normalized
     }
 
     fun truncate(input: String, maxChars: Int): String =

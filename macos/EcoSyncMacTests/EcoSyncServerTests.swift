@@ -2123,6 +2123,57 @@ final class EcoSyncServerTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testNotificationTitleScrubRedactsSensitiveTitlesAndLeakedBodies() {
+        let presenter = MockNotificationPresenter()
+        let bridge = NotificationBridge(presenter: presenter)
+        bridge.isEnabled = true
+
+        func makeNotif(title: String, text: String = "Body text", isCall: Bool = false) -> NotifPostPayload {
+            NotifPostPayload(
+                notifId: UUID().uuidString,
+                packageName: isCall ? "com.samsung.android.incallui" : "com.google.android.apps.messaging",
+                appName: isCall ? "Phone" : "Messages",
+                title: title,
+                text: text,
+                timestampMs: 1_700_000_000_000,
+                canReply: !isCall,
+                replyLabel: nil,
+                isCall: isCall,
+                callState: isCall ? "ringing" : nil,
+                callConnectedAtMs: nil,
+                callElapsedMs: nil
+            )
+        }
+
+        // Sensitive/OTP phrases in title must scrub even when hideMessageContent = false
+        bridge.hideMessageContent = false
+        XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "Your code is 482913")).title, "Sensitive notification")
+        XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "482910 is your verification code")).title, "Sensitive notification")
+        XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "G-482910 is your Google verification code")).title, "Sensitive notification")
+        XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "OTP: 739102")).title, "Sensitive notification")
+        XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "Alex Morgan")).title, "Alex Morgan")
+
+        // When hideMessageContent = true, scrub multi-line / colon body previews while preserving normal senders
+        bridge.hideMessageContent = true
+        let multiline = bridge.displayPayload(for: makeNotif(title: "Alex\nMeet me at 5pm", text: "Secret body"))
+        XCTAssertEqual(multiline.title, "Alex")
+        XCTAssertEqual(multiline.text, "")
+
+        let colonPreview = bridge.displayPayload(for: makeNotif(title: "Alex Morgan: Where is the key?", text: "Body"))
+        XCTAssertEqual(colonPreview.title, "Alex Morgan")
+        XCTAssertEqual(colonPreview.text, "")
+
+        XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "+1 415-555-0192")).title, "+1 415-555-0192")
+        XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "JZ-JioBal-S")).title, "JZ-JioBal-S")
+
+        // Calls must not be scrubbed by hideMessageContent (governed by showCallerIdentity)
+        bridge.showCallerIdentity = true
+        XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "Alex Morgan", isCall: true)).title, "Alex Morgan")
+        bridge.showCallerIdentity = false
+        XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "Alex Morgan", isCall: true)).title, "Caller hidden")
+    }
 }
 
 // MARK: - Test Loopback Client

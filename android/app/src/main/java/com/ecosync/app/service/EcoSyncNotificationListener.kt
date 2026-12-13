@@ -142,11 +142,12 @@ class EcoSyncNotificationListener : NotificationListenerService() {
         )
 
         val appName = resolveAppName(sbn.packageName)
+        val scrubbedTitle = NotificationSanitizer.scrubTitle(displayTitle, isCall = isCall)
         val payload = NotifPostPayload(
             notifId = notifId,
             packageName = sbn.packageName,
             appName = appName,
-            title = NotificationSanitizer.truncate(displayTitle, EcoSyncProtocol.MAX_NOTIF_TITLE_CHARS),
+            title = NotificationSanitizer.truncate(scrubbedTitle, EcoSyncProtocol.MAX_NOTIF_TITLE_CHARS),
             text = NotificationSanitizer.truncate(text, EcoSyncProtocol.MAX_NOTIF_TEXT_CHARS),
             timestampMs = sbn.postTime,
             canReply = replyAction != null && !isCall,
