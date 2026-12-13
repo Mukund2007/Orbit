@@ -204,7 +204,8 @@ struct MainCompanionView: View {
                                     .foregroundStyle(.green)
                             }
                         } else {
-                            Text(call.callState?.capitalized ?? "Ringing")
+                            let label = call.callState == "unknown" ? "Call" : (call.callState?.capitalized ?? "Ringing")
+                            Text(label)
                                 .font(.caption)
                                 .foregroundStyle(.white.opacity(0.8))
                         }
@@ -617,6 +618,7 @@ struct MainCompanionView: View {
         let isActive = call.callState == "active"
         let isDialing = call.callState == "dialing"
         let isConnecting = call.callState == "connecting"
+        let isUnknown = call.callState == "unknown"
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Image(systemName: isActive ? "phone.fill" : "phone.arrow.down.left.fill")
@@ -632,7 +634,7 @@ struct MainCompanionView: View {
                                 .foregroundStyle(isEnding ? .red : .green)
                         }
                     } else {
-                        Text(isEnding ? "Ending…" : (isConnecting ? "Connecting…" : (isDialing ? "Dialing…" : call.appName)))
+                        Text(isEnding ? "Ending…" : (isConnecting ? "Connecting…" : (isDialing ? "Dialing…" : (isUnknown ? "Call · \(call.appName)" : call.appName))))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -645,7 +647,7 @@ struct MainCompanionView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                     .disabled(isEnding)
-                } else {
+                } else if !isUnknown {
                     Button("Answer") {
                         appState.sendCallAction(notifId: call.notifId, action: "answer")
                     }
@@ -1277,10 +1279,38 @@ struct MainCompanionView: View {
                     .labelsHidden()
                     .frame(width: 130)
                 }
+                Divider()
+                HStack {
+                    Label("Notification sound", systemImage: "speaker.wave.1")
+                    Spacer()
+                    Button("Test Notification Sound") {
+                        appState.testNotificationSound()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    Toggle("", isOn: $appState.playNotificationSound)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
             }
             .padding(16)
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+
+            if let audioWarning = appState.macAudioWarning {
+                HStack(spacing: 10) {
+                    Image(systemName: "speaker.slash.fill")
+                        .foregroundStyle(.orange)
+                    Text(audioWarning)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                }
+                .padding(12)
+                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.orange.opacity(0.35), lineWidth: 1))
+            }
 
             Label("Call Alerts", systemImage: "phone")
                 .font(.caption.weight(.semibold))
@@ -1302,6 +1332,11 @@ struct MainCompanionView: View {
                 HStack {
                     Label("Ring for calls", systemImage: "speaker.wave.2")
                     Spacer()
+                    Button(appState.isTestRinging ? "Stop Ring" : "Test Ring") {
+                        appState.testCallRing()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                     Toggle("", isOn: $appState.ringForCalls)
                         .toggleStyle(.switch)
                         .labelsHidden()
@@ -1318,6 +1353,9 @@ struct MainCompanionView: View {
             .padding(16)
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+            .onAppear {
+                appState.refreshMacAudioWarning()
+            }
 
             HStack {
                 Label("App notifications", systemImage: "app.badge")

@@ -49,6 +49,7 @@ final class AppState {
         static let showCallerIdentity = "ecosync.showCallerIdentity"
         static let callAlertMode = "ecosync.callAlertMode"
         static let ringForCalls = "ecosync.ringForCalls"
+        static let playNotificationSound = "ecosync.playNotificationSound"
         static let mutedNotifPackages = "ecosync.mutedNotifPackages"
     }
 
@@ -88,11 +89,27 @@ final class AppState {
         didSet {
             UserDefaults.standard.set(callAlertMode, forKey: DefaultsKey.callAlertMode)
             syncNotificationPresentationFlags()
+            soundAlerts.syncCallRingState(
+                callState: notificationBridge?.activeCall?.callState,
+                ringEnabled: ringForCalls,
+                callAlertMode: callAlertMode
+            )
         }
     }
 
     var ringForCalls: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.ringForCalls) as? Bool) ?? true {
-        didSet { UserDefaults.standard.set(ringForCalls, forKey: DefaultsKey.ringForCalls) }
+        didSet {
+            UserDefaults.standard.set(ringForCalls, forKey: DefaultsKey.ringForCalls)
+            soundAlerts.syncCallRingState(
+                callState: notificationBridge?.activeCall?.callState,
+                ringEnabled: ringForCalls,
+                callAlertMode: callAlertMode
+            )
+        }
+    }
+
+    var playNotificationSound: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.playNotificationSound) as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(playNotificationSound, forKey: DefaultsKey.playNotificationSound) }
     }
 
     var mutedNotifPackages: Set<String> = Set(UserDefaults.standard.stringArray(forKey: DefaultsKey.mutedNotifPackages) ?? []) {
@@ -184,6 +201,7 @@ final class AppState {
             if mirrorNotifications {
                 notificationBridge?.requestPermission()
             } else {
+                soundAlerts.stopRing()
                 floatingPopup.hide()
             }
         }
@@ -205,6 +223,8 @@ final class AppState {
     var launchAppError: String?
     var hasPhoneDeviceState: Bool = false
     var phoneControlError: String?
+    var isTestRinging: Bool = false
+    var macAudioWarning: String?
 
     private var server: EcoSyncServer?
     private var pairingStore: PairingStore?
@@ -213,6 +233,7 @@ final class AppState {
     private var notificationBridge: NotificationBridge?
     private let deviceController = MacSystemDeviceController()
     private let floatingPopup = FloatingPopupController()
+    private let soundAlerts = SoundAlertController()
     private var certFingerprint: String = ""
     private var countdownTimer: Timer?
     private var batteryRefreshTimer: Timer?
@@ -220,6 +241,10 @@ final class AppState {
     init() {
         EcoSyncLogger.logPublic("App", "EcoSyncMac startup version=\(BuildInfo.version) sha=\(BuildInfo.gitSha)")
         self.phoneWallpaperImage = Self.loadSavedWallpaper()
+        self.soundAlerts.onStateChange = { [weak self] in
+            self?.isTestRinging = self?.soundAlerts.isTestRinging ?? false
+        }
+        self.refreshMacAudioWarning()
         EcoSyncLogger.onNewEntry = { [weak self] in
             Task { @MainActor [weak self] in
                 self?.recentEvents = EcoSyncLogger.recentEvents()
@@ -323,20 +348,27 @@ final class AppState {
                         return
                     }
                     notifBridge.handleInboundPost(payload)
-                    if payload.isCall, let call = notifBridge.activeCall {
-                        if NotificationPresentationPolicy.decideCall(callAlertMode: self.callAlertMode, callState: payload.callState).showFloatingHud {
-                            self.floatingPopup.showCall(
-                                call,
-                                statusMessage: notifBridge.callStatusMessage,
-                                showCallerIdentity: self.showCallerIdentity
-                            ) { action in
-                                self.sendCallAction(notifId: call.notifId, action: action)
+                    if payload.isCall {
+                        if let call = notifBridge.activeCall {
+                            if NotificationPresentationPolicy.decideCall(callAlertMode: self.callAlertMode, callState: call.callState).showFloatingHud {
+                                self.floatingPopup.showCall(
+                                    call,
+                                    statusMessage: notifBridge.callStatusMessage,
+                                    showCallerIdentity: self.showCallerIdentity
+                                ) { action in
+                                    self.sendCallAction(notifId: call.notifId, action: action)
+                                }
                             }
+                            self.soundAlerts.syncCallRingState(
+                                callState: call.callState,
+                                ringEnabled: self.ringForCalls,
+                                callAlertMode: self.callAlertMode
+                            )
+                        } else {
+                            self.floatingPopup.hide()
+                            self.soundAlerts.stopRing()
                         }
-                        if payload.callState == "ringing" && self.ringForCalls && self.callAlertMode != "off" {
-                            NSSound.beep()
-                        }
-                    } else if !payload.isCall && NotificationPresentationPolicy.decideNonCall(systemNotifMode: self.systemNotifMode).showFloatingHud {
+                    } else if NotificationPresentationPolicy.decideNonCall(systemNotifMode: self.systemNotifMode).showFloatingHud {
                         let popupPayload = notifBridge.displayPayload(for: payload)
                         self.floatingPopup.showNotification(
                             popupPayload,
@@ -347,6 +379,11 @@ final class AppState {
                                 notifBridge.dismissFromMac(notifId: payload.notifId)
                             }
                         )
+                        self.soundAlerts.playNotificationSound(
+                            enabled: self.playNotificationSound,
+                            isMutedPackage: self.mutedNotifPackages.contains(payload.packageName),
+                            showFloatingHud: true
+                        )
                     }
                 }
             }
@@ -355,6 +392,7 @@ final class AppState {
                     guard let self, let notifBridge else { return }
                     if self.activeCall?.notifId == payload.notifId {
                         self.floatingPopup.hide()
+                        self.soundAlerts.stopRing()
                     }
                     notifBridge.handleInboundDismiss(payload)
                 }
@@ -384,6 +422,11 @@ final class AppState {
                             self.sendCallAction(notifId: current.notifId, action: nextAction)
                         }
                     }
+                    self.soundAlerts.syncCallRingState(
+                        callState: notifBridge.activeCall?.callState,
+                        ringEnabled: self.ringForCalls,
+                        callAlertMode: self.callAlertMode
+                    )
                 }
             }
             srv.onDeviceState = { [weak self] state in
@@ -408,6 +451,7 @@ final class AppState {
                 Task { @MainActor in
                     guard let self, let srv else { return }
                     let (updated, err) = self.deviceController.applyControl(control)
+                    self.refreshMacAudioWarning()
                     srv.sendDeviceState(updated)
                     if let err {
                         srv.sendDeviceControlResult(DeviceControlResultPayload(target: control.target, ok: false, error: err))
@@ -451,6 +495,7 @@ final class AppState {
                     } else {
                         self.clipboardMonitor?.stop()
                         self.stopBatteryRefreshTimer()
+                        self.soundAlerts.stopRing()
                         self.floatingPopup.hide()
                         self.hasPhoneDeviceState = false
                         self.phoneBatteryPercent = nil
@@ -517,6 +562,7 @@ final class AppState {
 
     func unpair() {
         clipboardMonitor?.stop()
+        soundAlerts.stopRing()
         notificationBridge?.clearAll()
         floatingPopup.hide()
         server?.unpairConnectedClient()
@@ -578,7 +624,16 @@ final class AppState {
     }
 
     func sendCallAction(notifId: String, action: String) {
+        if action == "dismiss_hud" {
+            floatingPopup.hide()
+            return
+        }
         notificationBridge?.sendCallAction(notifId: notifId, action: action)
+        soundAlerts.syncCallRingState(
+            callState: notificationBridge?.activeCall?.callState,
+            ringEnabled: ringForCalls,
+            callAlertMode: callAlertMode
+        )
         if let updated = notificationBridge?.activeCall {
             floatingPopup.showCall(
                 updated,
@@ -588,6 +643,34 @@ final class AppState {
                 self.sendCallAction(notifId: updated.notifId, action: nextAction)
             }
         }
+    }
+
+    func refreshMacAudioWarning() {
+        macAudioWarning = Self.audioWarningMessage(
+            muted: deviceController.isMuted() ?? false,
+            volume: deviceController.getVolume() ?? 0.5
+        )
+    }
+
+    static func audioWarningMessage(muted: Bool, volume: Double) -> String? {
+        if muted {
+            return "Mac audio output is muted — call rings and notification sounds won't be heard."
+        }
+        if volume <= 0.01 {
+            return "Mac output volume is 0% — raise speaker volume to hear call rings and alerts."
+        }
+        return nil
+    }
+
+    func testCallRing() {
+        refreshMacAudioWarning()
+        soundAlerts.toggleTestRing(timeoutSeconds: 5.0)
+        isTestRinging = soundAlerts.isTestRinging
+    }
+
+    func testNotificationSound() {
+        refreshMacAudioWarning()
+        soundAlerts.playTestNotificationSound()
     }
 
     func saveAndRestartServer(macName: String, portText: String) {

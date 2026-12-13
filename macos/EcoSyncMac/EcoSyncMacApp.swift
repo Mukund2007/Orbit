@@ -390,6 +390,10 @@ private struct MenuBarPopoverView: View {
                             .tint(.red)
                             .controlSize(.mini)
                             .disabled(call.callState == "ending")
+                        } else if call.callState == "unknown" {
+                            Text("Call")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         } else {
                             Button("Answer") {
                                 appState.sendCallAction(notifId: call.notifId, action: "answer")

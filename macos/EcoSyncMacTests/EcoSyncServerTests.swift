@@ -2174,6 +2174,203 @@ final class EcoSyncServerTests: XCTestCase {
         bridge.showCallerIdentity = false
         XCTAssertEqual(bridge.displayPayload(for: makeNotif(title: "Alex Morgan", isCall: true)).title, "Caller hidden")
     }
+
+    @MainActor
+    func testSoundAlertControllerCallRingLoopsStopsOnStateChangeDisconnectAndTimeout() async throws {
+        @MainActor
+        final class FakeSoundInstance: SoundInstanceControlling {
+            var loops: Bool = false
+            var isPlaying: Bool = false
+            var playCount = 0
+            var stopCount = 0
+
+            func play() -> Bool {
+                playCount += 1
+                isPlaying = true
+                return true
+            }
+
+            func stop() {
+                if isPlaying {
+                    stopCount += 1
+                }
+                isPlaying = false
+            }
+        }
+
+        @MainActor
+        final class FakeSoundLoader: SystemSoundLoading {
+            var loadedPaths: [String] = []
+            var instances: [FakeSoundInstance] = []
+
+            func loadSound(atPath path: String) -> SoundInstanceControlling? {
+                loadedPaths.append(path)
+                let inst = FakeSoundInstance()
+                instances.append(inst)
+                return inst
+            }
+        }
+
+        let loader = FakeSoundLoader()
+        let controller = SoundAlertController(
+            loader: loader,
+            ringTimeoutSeconds: 0.15,
+            notificationCooldownSeconds: 3.0
+        )
+
+        // Start ringing -> loads system ring sound with loops=true and plays
+        controller.syncCallRingState(callState: "ringing", ringEnabled: true, callAlertMode: "popup")
+        XCTAssertTrue(controller.isRinging)
+        XCTAssertEqual(loader.loadedPaths.first, "/System/Library/Sounds/Ping.aiff")
+        let ring1 = try XCTUnwrap(loader.instances.first)
+        XCTAssertTrue(ring1.loops)
+        XCTAssertTrue(ring1.isPlaying)
+        XCTAssertEqual(ring1.playCount, 1)
+
+        // Transitioning to "active" stops the ring immediately
+        controller.syncCallRingState(callState: "active", ringEnabled: true, callAlertMode: "popup")
+        XCTAssertFalse(controller.isRinging)
+        XCTAssertFalse(ring1.isPlaying)
+        XCTAssertEqual(ring1.stopCount, 1)
+
+        // "unknown" must NOT ring
+        controller.syncCallRingState(callState: "unknown", ringEnabled: true, callAlertMode: "popup")
+        XCTAssertFalse(controller.isRinging)
+        XCTAssertEqual(loader.instances.count, 1)
+
+        // Re-enter ringing, then stop on disconnect (stopRing)
+        controller.syncCallRingState(callState: "ringing", ringEnabled: true, callAlertMode: "popup")
+        let ring2 = try XCTUnwrap(loader.instances.dropFirst().first)
+        XCTAssertTrue(ring2.isPlaying)
+        controller.stopRing()
+        XCTAssertFalse(controller.isRinging)
+        XCTAssertFalse(ring2.isPlaying)
+        XCTAssertEqual(ring2.stopCount, 1)
+
+        // Timeout (0.15s in test, representing 30s default) automatically stops loop
+        controller.syncCallRingState(callState: "ringing", ringEnabled: true, callAlertMode: "popup")
+        let ring3 = try XCTUnwrap(loader.instances.dropFirst(2).first)
+        XCTAssertTrue(ring3.isPlaying)
+        try await Task.sleep(nanoseconds: 280_000_000)
+        XCTAssertFalse(controller.isRinging)
+        XCTAssertFalse(ring3.isPlaying)
+        XCTAssertEqual(ring3.stopCount, 1)
+    }
+
+    @MainActor
+    func testSoundAlertControllerNotificationSoundRespectsToggleMuteHudAndCooldown() throws {
+        @MainActor
+        final class FakeSoundInstance: SoundInstanceControlling {
+            var loops: Bool = true
+            var isPlaying: Bool = false
+            var playCount = 0
+            func play() -> Bool {
+                playCount += 1
+                isPlaying = true
+                return true
+            }
+            func stop() { isPlaying = false }
+        }
+
+        @MainActor
+        final class FakeSoundLoader: SystemSoundLoading {
+            var loadedPaths: [String] = []
+            var instances: [FakeSoundInstance] = []
+            func loadSound(atPath path: String) -> SoundInstanceControlling? {
+                loadedPaths.append(path)
+                let inst = FakeSoundInstance()
+                instances.append(inst)
+                return inst
+            }
+        }
+
+        var fakeNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let loader = FakeSoundLoader()
+        let controller = SoundAlertController(
+            loader: loader,
+            nowProvider: { fakeNow },
+            ringTimeoutSeconds: 30.0,
+            notificationCooldownSeconds: 3.0
+        )
+
+        XCTAssertFalse(controller.playNotificationSound(enabled: false, isMutedPackage: false, showFloatingHud: true))
+        XCTAssertFalse(controller.playNotificationSound(enabled: true, isMutedPackage: true, showFloatingHud: true))
+        XCTAssertFalse(controller.playNotificationSound(enabled: true, isMutedPackage: false, showFloatingHud: false))
+        XCTAssertTrue(loader.instances.isEmpty)
+
+        // First eligible popup notification plays short non-looping sound
+        XCTAssertTrue(controller.playNotificationSound(enabled: true, isMutedPackage: false, showFloatingHud: true))
+        XCTAssertEqual(loader.loadedPaths.first, "/System/Library/Sounds/Tink.aiff")
+        let sound1 = try XCTUnwrap(loader.instances.first)
+        XCTAssertFalse(sound1.loops)
+        XCTAssertEqual(sound1.playCount, 1)
+
+        // Within 3s rate limit -> suppressed
+        fakeNow = fakeNow.addingTimeInterval(1.5)
+        XCTAssertFalse(controller.playNotificationSound(enabled: true, isMutedPackage: false, showFloatingHud: true))
+        XCTAssertEqual(loader.instances.count, 1)
+
+        // After 3s -> allowed again
+        fakeNow = fakeNow.addingTimeInterval(1.6)
+        XCTAssertTrue(controller.playNotificationSound(enabled: true, isMutedPackage: false, showFloatingHud: true))
+        XCTAssertEqual(loader.instances.count, 2)
+
+        // Manual test button bypasses cooldown
+        XCTAssertTrue(controller.playTestNotificationSound())
+        XCTAssertEqual(loader.instances.count, 3)
+        XCTAssertFalse(loader.instances[2].loops)
+    }
+
+    @MainActor
+    func testUnknownCallStateRendersCallWithoutTimerAndSystemSoundsLoad() throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_065)
+        let bridge = NotificationBridge(presenter: MockNotificationPresenter(), nowProvider: { fixedNow })
+        bridge.isEnabled = true
+
+        let unknownCall = NotifPostPayload(
+            notifId: "call-unknown-1",
+            packageName: "com.samsung.android.incallui",
+            appName: "Phone",
+            title: "Alex Morgan",
+            text: "Incoming call",
+            timestampMs: 1_700_000_000_000,
+            canReply: false,
+            replyLabel: nil,
+            isCall: true,
+            callState: "unknown",
+            callConnectedAtMs: nil,
+            callElapsedMs: nil
+        )
+        bridge.handleInboundPost(unknownCall)
+        XCTAssertEqual(bridge.activeCall?.callState, "unknown")
+        XCTAssertNil(bridge.activeCall?.callConnectedAtMs)
+        XCTAssertEqual(bridge.history.first?.outcomeBadge, "Call")
+
+        let model = FloatingCallBannerModel(
+            call: try XCTUnwrap(bridge.activeCall),
+            statusMessage: nil,
+            showCallerIdentity: true,
+            fixedNowForTesting: fixedNow,
+            onAction: { _ in }
+        )
+        let view = FloatingCallBannerView(model: model)
+        XCTAssertEqual(view.displayHeader, "Call · Phone")
+        XCTAssertEqual(view.displayCallerName, "Alex Morgan")
+        XCTAssertNil(view.displayDurationText(at: fixedNow))
+
+        let renderer = ImageRenderer(content: view.background(Color.black))
+        XCTAssertNotNil(renderer.cgImage)
+
+        // Audio mute / zero-volume hint helper
+        XCTAssertNotNil(AppState.audioWarningMessage(muted: true, volume: 0.5))
+        XCTAssertNotNil(AppState.audioWarningMessage(muted: false, volume: 0.0))
+        XCTAssertNil(AppState.audioWarningMessage(muted: false, volume: 0.35))
+
+        // Real system sound files load from /System/Library/Sounds/ inside test process
+        let systemLoader = NSSystemSoundLoader()
+        XCTAssertNotNil(systemLoader.loadSound(atPath: "/System/Library/Sounds/Ping.aiff"))
+        XCTAssertNotNil(systemLoader.loadSound(atPath: "/System/Library/Sounds/Tink.aiff"))
+    }
 }
 
 // MARK: - Test Loopback Client

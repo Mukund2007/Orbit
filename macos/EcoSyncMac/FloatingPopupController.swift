@@ -168,6 +168,7 @@ struct FloatingCallBannerView: View {
     private var isDialing: Bool { call.callState == "dialing" }
     private var isConnecting: Bool { call.callState == "connecting" }
     private var isEnding: Bool { call.callState == "ending" }
+    private var isUnknown: Bool { call.callState == "unknown" }
 
     var displayHeader: String { headerLabel }
     var displayCallerName: String {
@@ -256,6 +257,16 @@ struct FloatingCallBannerView: View {
                     .controlSize(.small)
                     .frame(width: 88)
                     .disabled(isEnding)
+                } else if isUnknown {
+                    Button {
+                        model.onAction("dismiss_hud")
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(Color.secondary)
+                            .font(.title3)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Hide Call Banner")
                 } else {
                     VStack(spacing: 6) {
                         Button {
@@ -303,6 +314,7 @@ struct FloatingCallBannerView: View {
         if isActive { return "Active Call · \(call.appName)" }
         if isDialing { return "Dialing · \(call.appName)" }
         if isConnecting { return "Connecting · \(call.appName)" }
+        if isUnknown { return "Call · \(call.appName)" }
         return "Incoming Call · \(call.appName)"
     }
 }

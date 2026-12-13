@@ -393,6 +393,9 @@ final class NotificationBridge {
             let badge: String
 
             switch payload.callState {
+            case "ended":
+                handleInboundDismiss(NotifDismissPayload(notifId: payload.notifId))
+                return
             case "active":
                 answeredCallIds.insert(payload.notifId)
                 let candidateAnchor: Int64
@@ -417,6 +420,10 @@ final class NotificationBridge {
             case "ending":
                 resolvedConnectedAtMs = callAnchorMsByNotifId[payload.notifId] ?? payload.callConnectedAtMs
                 badge = "Ending"
+            case "unknown":
+                callAnchorMsByNotifId.removeValue(forKey: payload.notifId)
+                resolvedConnectedAtMs = nil
+                badge = "Call"
             default:
                 callAnchorMsByNotifId.removeValue(forKey: payload.notifId)
                 resolvedConnectedAtMs = nil
