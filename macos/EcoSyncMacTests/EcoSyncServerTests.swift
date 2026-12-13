@@ -2425,6 +2425,17 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertEqual(loader.loadedPaths.last, "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/Opening.m4r")
         controller.stopRing()
     }
+
+    @MainActor
+    func testFloatingFileReceivedBannerRenders() throws {
+        let view = FloatingFileReceivedView(
+            fileName: "vacation_photo.jpg",
+            onRevealInFinder: {},
+            onDismiss: {}
+        )
+        let renderer = ImageRenderer(content: view.background(Color.black))
+        XCTAssertNotNil(renderer.cgImage)
+    }
 }
 
 // MARK: - Test Loopback Client

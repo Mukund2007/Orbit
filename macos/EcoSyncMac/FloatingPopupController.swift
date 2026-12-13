@@ -97,6 +97,30 @@ final class FloatingPopupController {
         }
     }
 
+    func showFileReceived(
+        fileName: String,
+        onRevealInFinder: @escaping () -> Void
+    ) {
+        autoHideTask?.cancel()
+        callBannerModel = nil
+        let view = FloatingFileReceivedView(
+            fileName: fileName,
+            onRevealInFinder: {
+                onRevealInFinder()
+                self.hide()
+            },
+            onDismiss: {
+                self.hide()
+            }
+        )
+        present(rootView: view, width: 356, height: 84)
+        autoHideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.hide()
+        }
+    }
+
     func hide() {
         autoHideTask?.cancel()
         autoHideTask = nil
@@ -162,8 +186,10 @@ enum CallDurationFormatter {
 
 struct FloatingCallBannerView: View {
     let model: FloatingCallBannerModel
+    @State private var ringPulse = false
 
     private var call: NotifPostPayload { model.call }
+    private var isRinging: Bool { (call.callState ?? "ringing") == "ringing" }
     private var isActive: Bool { call.callState == "active" }
     private var isDialing: Bool { call.callState == "dialing" }
     private var isConnecting: Bool { call.callState == "connecting" }
@@ -196,6 +222,18 @@ struct FloatingCallBannerView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
                 ZStack {
+                    if isRinging {
+                        Circle()
+                            .stroke(Color.green.opacity(ringPulse ? 0.0 : 0.55), lineWidth: 2)
+                            .frame(width: 42, height: 42)
+                            .scaleEffect(ringPulse ? 1.42 : 1.0)
+                            .onAppear {
+                                ringPulse = false
+                                withAnimation(.easeOut(duration: 1.35).repeatForever(autoreverses: false)) {
+                                    ringPulse = true
+                                }
+                            }
+                    }
                     Circle()
                         .fill((isEnding ? Color.red : Color.green).opacity(0.18))
                         .frame(width: 42, height: 42)
@@ -371,6 +409,60 @@ private struct FloatingNotificationBannerView: View {
                     .disabled(replyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+        }
+        .padding(14)
+        .frame(width: 356)
+        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+        )
+    }
+}
+
+struct FloatingFileReceivedView: View {
+    let fileName: String
+    let onRevealInFinder: () -> Void
+    let onDismiss: () -> Void
+    @State private var appeared = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(Color.green.opacity(0.20))
+                    .frame(width: 38, height: 38)
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(.green)
+                    .scaleEffect(appeared ? 1.0 : 0.45)
+                    .opacity(appeared ? 1.0 : 0.2)
+            }
+            .onAppear {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.62)) {
+                    appeared = true
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("File Received")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text(fileName)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button("Show", action: onRevealInFinder)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
         }
         .padding(14)
         .frame(width: 356)

@@ -314,7 +314,18 @@ final class AppState {
             }
             ftm.onFileReceived = { [weak self] url in
                 Task { @MainActor [weak self] in
-                    self?.lastReceivedFileName = url.lastPathComponent
+                    guard let self else { return }
+                    self.lastReceivedFileName = url.lastPathComponent
+                    if self.activeCall == nil {
+                        self.floatingPopup.showFileReceived(fileName: url.lastPathComponent) {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                        self.soundAlerts.playNotificationSound(
+                            enabled: self.playNotificationSound,
+                            isMutedPackage: false,
+                            showFloatingHud: true
+                        )
+                    }
                 }
             }
             self.fileTransferManager = ftm
