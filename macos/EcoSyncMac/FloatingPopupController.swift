@@ -29,7 +29,7 @@ final class FloatingCallBannerModel {
 /// Clean, non-activating floating top-right HUD for incoming/active calls and notification popups.
 @MainActor
 final class FloatingPopupController {
-    private var panel: NSPanel?
+    private(set) var panel: NSPanel?
     private var autoHideTask: Task<Void, Never>?
     private var callBannerModel: FloatingCallBannerModel?
 
@@ -48,11 +48,15 @@ final class FloatingPopupController {
             model.showCallerIdentity = showCallerIdentity
             model.onAction = onAction
             let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-            let origin = NSPoint(
+            let rect = NSRect(
                 x: screenFrame.maxX - 356 - 16,
-                y: screenFrame.maxY - height - 16
+                y: screenFrame.maxY - height - 16,
+                width: 356,
+                height: height
             )
-            existing.setFrame(NSRect(origin: origin, size: NSSize(width: 356, height: height)), display: true)
+            existing.appearance = NSAppearance(named: .darkAqua)
+            existing.setFrame(rect, display: true)
+            existing.contentViewController?.view.frame = NSRect(origin: .zero, size: rect.size)
             existing.contentViewController?.view.layoutSubtreeIfNeeded()
             existing.orderFrontRegardless()
             return
@@ -103,6 +107,7 @@ final class FloatingPopupController {
 
     private func present<V: View>(rootView: V, width: CGFloat, height: CGFloat) {
         let hosting = NSHostingController(rootView: rootView)
+        hosting.sizingOptions = []
         hosting.view.autoresizingMask = [.width, .height]
         let screenFrame = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
         let origin = NSPoint(
@@ -110,10 +115,13 @@ final class FloatingPopupController {
             y: screenFrame.maxY - height - 16
         )
         let rect = NSRect(origin: origin, size: NSSize(width: width, height: height))
+        hosting.view.frame = NSRect(origin: .zero, size: rect.size)
 
         if let existing = panel {
-            existing.setFrame(rect, display: true)
+            existing.appearance = NSAppearance(named: .darkAqua)
             existing.contentViewController = hosting
+            existing.setFrame(rect, display: true)
+            hosting.view.layoutSubtreeIfNeeded()
             existing.orderFrontRegardless()
             return
         }
@@ -125,11 +133,14 @@ final class FloatingPopupController {
             defer: false
         )
         p.level = .floating
+        p.appearance = NSAppearance(named: .darkAqua)
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.contentViewController = hosting
+        p.setFrame(rect, display: true)
+        hosting.view.layoutSubtreeIfNeeded()
         p.orderFrontRegardless()
         panel = p
     }
@@ -160,12 +171,24 @@ struct FloatingCallBannerView: View {
 
     var displayHeader: String { headerLabel }
     var displayCallerName: String {
-        guard model.showCallerIdentity else { return "Caller hidden" }
-        return call.title.isEmpty ? "Unknown Caller" : call.title
+        NotificationBridge.resolvedCallTitle(for: call, showCallerIdentity: model.showCallerIdentity)
     }
     func displayDurationText(at date: Date) -> String? {
-        guard let connectedAt = call.callConnectedAtMs, (isActive || isEnding) else { return nil }
+        guard isActive || isEnding else { return nil }
+        guard let connectedAt = call.callConnectedAtMs else {
+            return isActive ? "Connected" : nil
+        }
         return CallDurationFormatter.format(since: connectedAt, now: date)
+    }
+
+    private var secondaryDetailText: String? {
+        if isConnecting || isEnding {
+            return call.text.isEmpty ? nil : call.text
+        }
+        if model.showCallerIdentity && !call.text.isEmpty {
+            return call.text
+        }
+        return nil
     }
 
     var body: some View {
@@ -190,22 +213,29 @@ struct FloatingCallBannerView: View {
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
 
-                    if let connectedAt = call.callConnectedAtMs, (isActive || isEnding) {
-                        if let fixedNow = model.fixedNowForTesting {
-                            Text(CallDurationFormatter.format(since: connectedAt, now: fixedNow))
-                                .font(.subheadline.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(isEnding ? Color.red : Color.green)
-                                .lineLimit(1)
-                        } else {
-                            TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                                Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
+                    if isActive || isEnding {
+                        if let connectedAt = call.callConnectedAtMs {
+                            if let fixedNow = model.fixedNowForTesting {
+                                Text(CallDurationFormatter.format(since: connectedAt, now: fixedNow))
                                     .font(.subheadline.monospacedDigit().weight(.semibold))
                                     .foregroundStyle(isEnding ? Color.red : Color.green)
                                     .lineLimit(1)
+                            } else {
+                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                    Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
+                                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(isEnding ? Color.red : Color.green)
+                                        .lineLimit(1)
+                                }
                             }
+                        } else if let detail = secondaryDetailText ?? (isActive ? "Connected" : nil) {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                                .lineLimit(1)
                         }
-                    } else if model.showCallerIdentity && !call.text.isEmpty {
-                        Text(call.text)
+                    } else if let detail = secondaryDetailText {
+                        Text(detail)
                             .font(.caption)
                             .foregroundStyle(Color.secondary)
                             .lineLimit(1)

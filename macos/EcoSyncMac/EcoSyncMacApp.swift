@@ -378,7 +378,7 @@ private struct MenuBarPopoverView: View {
                     HStack(spacing: 8) {
                         Image(systemName: "phone.fill")
                             .foregroundStyle(.green)
-                        Text(call.title.isEmpty ? "Incoming Call" : call.title)
+                        Text(NotificationBridge.resolvedCallTitle(for: call, showCallerIdentity: appState.showCallerIdentity))
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
                         Spacer()

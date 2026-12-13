@@ -193,7 +193,7 @@ struct MainCompanionView: View {
                         Image(systemName: "phone.fill")
                             .font(.title2)
                             .foregroundStyle(.green)
-                        Text(call.title.isEmpty ? "Incoming Call" : call.title)
+                        Text(NotificationBridge.resolvedCallTitle(for: call, showCallerIdentity: appState.showCallerIdentity))
                             .font(.headline)
                             .foregroundStyle(.white)
                             .lineLimit(1)
@@ -623,7 +623,7 @@ struct MainCompanionView: View {
                     .font(.title3)
                     .foregroundStyle(isEnding ? .red : .green)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(call.title.isEmpty ? "Incoming Call" : call.title)
+                    Text(NotificationBridge.resolvedCallTitle(for: call, showCallerIdentity: appState.showCallerIdentity))
                         .font(.headline)
                     if let connectedAt = call.callConnectedAtMs, (isActive || isEnding) {
                         TimelineView(.periodic(from: .now, by: 1.0)) { context in

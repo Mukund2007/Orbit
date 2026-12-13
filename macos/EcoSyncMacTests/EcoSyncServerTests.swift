@@ -2040,6 +2040,89 @@ final class EcoSyncServerTests: XCTestCase {
         XCTAssertTrue(wifiMsgs.contains { $0.contains("wifi_path_association") && $0.contains("state=associated") })
         XCTAssertTrue(wifiMsgs.contains { $0.contains("wifi_path_association") && $0.contains("state=disassociated") })
     }
+
+    @MainActor
+    func testCallHudTransitionsFallbacksAndPanelAppearance() throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_065)
+        let connectedAtMs = Int64(1_700_000_000) * 1000
+
+        // 1. FloatingPopupController panel enforces dark appearance & survives state transitions
+        let popup = FloatingPopupController()
+        defer { popup.hide() }
+
+        let states: [(state: String, connected: Int64?, elapsed: Int64?, title: String, text: String, expectedCaller: String, expectedHeader: String)] = [
+            ("ringing", nil, nil, "", "Incoming call", "Unknown Caller", "Incoming Call · Phone"),
+            ("connecting", nil, nil, "Alex Morgan", "Answering on phone…", "Caller hidden", "Connecting · Phone"),
+            ("active", nil, nil, "Alex Morgan", "", "Alex Morgan", "Active Call · Phone"),
+            ("ending", connectedAtMs, 65_000, "Alex Morgan", "Ending call on phone…", "Alex Morgan", "Ending · Phone"),
+        ]
+
+        for (idx, item) in states.enumerated() {
+            let showCaller = idx != 1
+            let call = NotifPostPayload(
+                notifId: "call-seq-\(idx)",
+                packageName: "com.samsung.android.incallui",
+                appName: "Phone",
+                title: item.title,
+                text: item.text,
+                timestampMs: connectedAtMs,
+                canReply: false,
+                replyLabel: nil,
+                isCall: true,
+                callState: item.state,
+                callConnectedAtMs: item.connected,
+                callElapsedMs: item.elapsed
+            )
+            popup.showCall(call, statusMessage: nil, showCallerIdentity: showCaller) { _ in }
+            let panel = try XCTUnwrap(popup.panel)
+            XCTAssertEqual(panel.appearance?.name, .darkAqua)
+            XCTAssertGreaterThanOrEqual(panel.frame.width, 356)
+
+            let model = FloatingCallBannerModel(
+                call: call,
+                statusMessage: nil,
+                showCallerIdentity: showCaller,
+                fixedNowForTesting: fixedNow,
+                onAction: { _ in }
+            )
+            let view = FloatingCallBannerView(model: model)
+            XCTAssertEqual(view.displayCallerName, item.expectedCaller)
+            XCTAssertEqual(view.displayHeader, item.expectedHeader)
+            if item.state == "active" && item.connected == nil {
+                XCTAssertEqual(view.displayDurationText(at: fixedNow), "Connected")
+            }
+
+            // Render under both dark and light schemes to verify middle text contrast never blanks out
+            for useDark in [true, false] {
+                let bgColor: Color = useDark ? .black : .white
+                let styledView = view
+                    .environment(\.colorScheme, useDark ? .dark : .light)
+                    .background(bgColor)
+                let renderer = ImageRenderer(content: styledView)
+                renderer.scale = 1.0
+                let cgImage = try XCTUnwrap(renderer.cgImage)
+                let data = try XCTUnwrap(cgImage.dataProvider?.data)
+                let ptr = CFDataGetBytePtr(data)!
+                let bytesPerRow = cgImage.bytesPerRow
+                let bpp = cgImage.bitsPerPixel / 8
+                var contrastPixels = 0
+                for y in 16..<(cgImage.height - 16) {
+                    for x in 80..<240 {
+                        let offset = y * bytesPerRow + x * bpp
+                        let r = Int(ptr[offset])
+                        let g = Int(ptr[offset + 1])
+                        let b = Int(ptr[offset + 2])
+                        if useDark {
+                            if r > 20 || g > 20 || b > 20 { contrastPixels += 1 }
+                        } else {
+                            if r < 235 || g < 235 || b < 235 { contrastPixels += 1 }
+                        }
+                    }
+                }
+                XCTAssertGreaterThan(contrastPixels, 100, "Middle HUD blank for state=\(item.state) dark=\(useDark)")
+            }
+        }
+    }
 }
 
 // MARK: - Test Loopback Client

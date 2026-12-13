@@ -241,14 +241,37 @@ final class NotificationBridge {
         presenter.requestAuthorizationIfNeeded()
     }
 
+    static func resolvedCallTitle(for call: NotifPostPayload, showCallerIdentity: Bool) -> String {
+        guard showCallerIdentity else { return "Caller hidden" }
+        let trimmed = call.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Unknown Caller" : trimmed
+    }
+
     func displayPayload(for payload: NotifPostPayload) -> NotifPostPayload {
         if payload.isCall {
-            guard !showCallerIdentity else { return payload }
+            let title = Self.resolvedCallTitle(for: payload, showCallerIdentity: showCallerIdentity)
+            guard !showCallerIdentity else {
+                if title == payload.title { return payload }
+                return NotifPostPayload(
+                    notifId: payload.notifId,
+                    packageName: payload.packageName,
+                    appName: payload.appName,
+                    title: title,
+                    text: payload.text,
+                    timestampMs: payload.timestampMs,
+                    canReply: payload.canReply,
+                    replyLabel: payload.replyLabel,
+                    isCall: true,
+                    callState: payload.callState,
+                    callConnectedAtMs: payload.callConnectedAtMs,
+                    callElapsedMs: payload.callElapsedMs
+                )
+            }
             return NotifPostPayload(
                 notifId: payload.notifId,
                 packageName: payload.packageName,
                 appName: payload.appName,
-                title: "Caller hidden",
+                title: title,
                 text: "",
                 timestampMs: payload.timestampMs,
                 canReply: payload.canReply,
@@ -340,7 +363,7 @@ final class NotificationBridge {
             upsertHistory(
                 notifId: displayedCall.notifId,
                 appName: displayedCall.appName,
-                title: displayedCall.title.isEmpty ? "Unknown Caller" : displayedCall.title,
+                title: Self.resolvedCallTitle(for: displayedCall, showCallerIdentity: showCallerIdentity),
                 body: displayedCall.text,
                 isCall: true,
                 outcomeBadge: badge
