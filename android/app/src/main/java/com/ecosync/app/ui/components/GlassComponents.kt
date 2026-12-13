@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,26 +53,28 @@ fun GlassBackdrop(
     val haloPrimary = if (isDark) Color(0xFF1D4ED8).copy(alpha = 0.22f) else Color(0xFF93C5FD).copy(alpha = 0.28f)
     val haloSecondary = if (isDark) Color(0xFF0D9488).copy(alpha = 0.14f) else Color(0xFF99F6E4).copy(alpha = 0.22f)
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(base)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(haloPrimary, Color.Transparent),
-                    center = Offset(180f, 260f),
-                    radius = 900f,
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(base)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(haloPrimary, Color.Transparent),
+                        center = Offset(180f, 260f),
+                        radius = 900f,
+                    ),
+                )
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(haloSecondary, Color.Transparent),
+                        center = Offset(920f, 1800f),
+                        radius = 880f,
+                    ),
                 ),
-            )
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(haloSecondary, Color.Transparent),
-                    center = Offset(920f, 1800f),
-                    radius = 880f,
-                ),
-            ),
-        content = content,
-    )
+            content = content,
+        )
+    }
 }
 
 fun segmentedGlassShape(index: Int, count: Int, outer: Dp = 24.dp, inner: Dp = 6.dp): Shape {
@@ -87,6 +91,7 @@ fun GlassCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(26.dp),
     tint: Color? = null,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
@@ -123,13 +128,15 @@ fun GlassCard(
         modifier.clip(shape)
     }
 
-    Box(
-        modifier = interactiveMod
-            .background(baseFill, shape)
-            .background(Brush.verticalGradient(listOf(sheenTop, sheenBottom)), shape)
-            .border(width = 0.85.dp, brush = rimBrush, shape = shape),
-        content = content,
-    )
+    CompositionLocalProvider(LocalContentColor provides contentColor) {
+        Box(
+            modifier = interactiveMod
+                .background(baseFill, shape)
+                .background(Brush.verticalGradient(listOf(sheenTop, sheenBottom)), shape)
+                .border(width = 0.85.dp, brush = rimBrush, shape = shape),
+            content = content,
+        )
+    }
 }
 
 @Composable
@@ -140,7 +147,7 @@ fun GlassFloatingBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val isDark = isSystemInDarkTheme()
-    val scrimBottom = if (isDark) Color(0xFF0A0D14).copy(alpha = 0.92f) else Color(0xFFF3F5FA).copy(alpha = 0.92f)
+    val scrimBottom = if (isDark) Color(0xFF0A0D14).copy(alpha = 0.97f) else Color(0xFFF3F5FA).copy(alpha = 0.97f)
     val dockFill = if (isDark) Color(0xFF232B3D).copy(alpha = 0.82f) else Color(0xFFE6ECF7).copy(alpha = 0.86f)
     val dockRim = Brush.verticalGradient(
         colors = if (isDark) {
@@ -153,7 +160,13 @@ fun GlassFloatingBottomBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, scrimBottom)))
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.45f to scrimBottom,
+                    1.0f to scrimBottom,
+                ),
+            )
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,

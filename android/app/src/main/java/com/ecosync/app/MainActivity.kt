@@ -1236,6 +1236,7 @@ private fun QuickGlassActionTile(
     GlassCard(
         shape = RoundedCornerShape(22.dp),
         tint = tintColor,
+        contentColor = fgColor,
         enabled = enabled,
         onClick = onClick,
         modifier = modifier.height(78.dp),
@@ -1421,6 +1422,7 @@ private fun StepIconButton(
         onClick = onClick,
         colors = IconButtonDefaults.filledTonalIconButtonColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
         ),
         modifier = Modifier.size(32.dp),
     ) {

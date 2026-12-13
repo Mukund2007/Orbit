@@ -476,6 +476,7 @@ private fun GlassQuickSetupTile(
     GlassCard(
         shape = RoundedCornerShape(22.dp),
         tint = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         onClick = onClick,
         modifier = modifier.height(82.dp),
     ) {
