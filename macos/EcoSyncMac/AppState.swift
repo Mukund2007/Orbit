@@ -49,7 +49,9 @@ final class AppState {
         static let showCallerIdentity = "ecosync.showCallerIdentity"
         static let callAlertMode = "ecosync.callAlertMode"
         static let ringForCalls = "ecosync.ringForCalls"
+        static let callRingtone = "ecosync.callRingtone"
         static let playNotificationSound = "ecosync.playNotificationSound"
+        static let notificationSound = "ecosync.notificationSound"
         static let mutedNotifPackages = "ecosync.mutedNotifPackages"
     }
 
@@ -110,6 +112,20 @@ final class AppState {
 
     var playNotificationSound: Bool = (UserDefaults.standard.object(forKey: DefaultsKey.playNotificationSound) as? Bool) ?? true {
         didSet { UserDefaults.standard.set(playNotificationSound, forKey: DefaultsKey.playNotificationSound) }
+    }
+
+    var callRingtone: String = UserDefaults.standard.string(forKey: DefaultsKey.callRingtone) ?? SoundCatalog.defaultSelectionId {
+        didSet {
+            UserDefaults.standard.set(callRingtone, forKey: DefaultsKey.callRingtone)
+            soundAlerts.selectedRingtonePath = callRingtone
+        }
+    }
+
+    var notificationSound: String = UserDefaults.standard.string(forKey: DefaultsKey.notificationSound) ?? SoundCatalog.defaultSelectionId {
+        didSet {
+            UserDefaults.standard.set(notificationSound, forKey: DefaultsKey.notificationSound)
+            soundAlerts.selectedNotificationSoundPath = notificationSound
+        }
     }
 
     var mutedNotifPackages: Set<String> = Set(UserDefaults.standard.stringArray(forKey: DefaultsKey.mutedNotifPackages) ?? []) {
@@ -233,13 +249,38 @@ final class AppState {
     private var notificationBridge: NotificationBridge?
     private let deviceController = MacSystemDeviceController()
     private let floatingPopup = FloatingPopupController()
-    private let soundAlerts = SoundAlertController()
+    private let soundAlerts: SoundAlertController
+    let availableRingtones: [SystemSoundOption]
+    let availableSystemSounds: [SystemSoundOption]
     private var certFingerprint: String = ""
     private var countdownTimer: Timer?
     private var batteryRefreshTimer: Timer?
 
     init() {
+        let discovered = SoundCatalog.discoverRingtones()
+        self.availableRingtones = discovered.ringtones
+        self.availableSystemSounds = discovered.systemSounds
+        let preferredDefault = SoundCatalog.preferredDefaultRingtonePath(
+            ringtones: discovered.ringtones,
+            systemSounds: discovered.systemSounds
+        )
+        let ringDefaults = (preferredDefault == SoundCatalog.defaultSelectionId)
+            ? SoundAlertController.defaultRingCandidates
+            : [preferredDefault] + SoundAlertController.defaultRingCandidates.filter { $0 != preferredDefault }
+        self.soundAlerts = SoundAlertController(ringCandidates: ringDefaults)
+
         EcoSyncLogger.logPublic("App", "EcoSyncMac startup version=\(BuildInfo.version) sha=\(BuildInfo.gitSha)")
+        EcoSyncLogger.logPublic("Sound", "Discovered ringtones=\(discovered.ringtones.count) systemSounds=\(discovered.systemSounds.count)")
+        let validRingtonePaths = Set((discovered.ringtones + discovered.systemSounds).map(\.path))
+        if self.callRingtone != SoundCatalog.defaultSelectionId && !validRingtonePaths.contains(self.callRingtone) {
+            self.callRingtone = SoundCatalog.defaultSelectionId
+        }
+        let validNotifPaths = Set(discovered.systemSounds.map(\.path))
+        if self.notificationSound != SoundCatalog.defaultSelectionId && !validNotifPaths.contains(self.notificationSound) {
+            self.notificationSound = SoundCatalog.defaultSelectionId
+        }
+        self.soundAlerts.selectedRingtonePath = self.callRingtone
+        self.soundAlerts.selectedNotificationSoundPath = self.notificationSound
         self.phoneWallpaperImage = Self.loadSavedWallpaper()
         self.soundAlerts.onStateChange = { [weak self] in
             self?.isTestRinging = self?.soundAlerts.isTestRinging ?? false
@@ -664,7 +705,7 @@ final class AppState {
 
     func testCallRing() {
         refreshMacAudioWarning()
-        soundAlerts.toggleTestRing(timeoutSeconds: 5.0)
+        soundAlerts.toggleTestRing(timeoutSeconds: 8.0)
         isTestRinging = soundAlerts.isTestRinging
     }
 

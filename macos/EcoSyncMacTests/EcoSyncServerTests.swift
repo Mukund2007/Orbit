@@ -2370,6 +2370,60 @@ final class EcoSyncServerTests: XCTestCase {
         let systemLoader = NSSystemSoundLoader()
         XCTAssertNotNil(systemLoader.loadSound(atPath: "/System/Library/Sounds/Ping.aiff"))
         XCTAssertNotNil(systemLoader.loadSound(atPath: "/System/Library/Sounds/Tink.aiff"))
+
+        let discoveredRingtones = SoundCatalog.discoverRingtones()
+        XCTAssertFalse(discoveredRingtones.systemSounds.isEmpty)
+        if let firstRingtone = discoveredRingtones.ringtones.first {
+            XCTAssertNotNil(systemLoader.loadSound(atPath: firstRingtone.path), "Expected sandboxed host to load system ringtone \(firstRingtone.path)")
+        }
+    }
+
+    @MainActor
+    func testSoundCatalogAndCustomSelectionPlayback() throws {
+        XCTAssertEqual(SoundCatalog.formatDisplayName(forFilename: "Reflection.m4r"), "Reflection")
+        XCTAssertEqual(SoundCatalog.formatDisplayName(forFilename: "Arpeggio-EncoreInfinitum.m4r"), "Arpeggio (Encore)")
+
+        let discovered = SoundCatalog.discoverRingtones()
+        XCTAssertFalse(discovered.systemSounds.isEmpty)
+        XCTAssertTrue(discovered.systemSounds.contains(where: { $0.title == "Ping" }))
+        XCTAssertTrue(discovered.systemSounds.contains(where: { $0.title == "Tink" }))
+
+        @MainActor
+        final class FakeSoundInstance: SoundInstanceControlling {
+            var loops: Bool = false
+            var isPlaying: Bool = false
+            func play() -> Bool {
+                isPlaying = true
+                return true
+            }
+            func stop() { isPlaying = false }
+        }
+
+        @MainActor
+        final class FakeSoundLoader: SystemSoundLoading {
+            var loadedPaths: [String] = []
+            func loadSound(atPath path: String) -> SoundInstanceControlling? {
+                loadedPaths.append(path)
+                return FakeSoundInstance()
+            }
+        }
+
+        let loader = FakeSoundLoader()
+        let controller = SoundAlertController(loader: loader)
+        controller.selectedRingtonePath = "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/Reflection.m4r"
+        controller.selectedNotificationSoundPath = "/System/Library/Sounds/Bottle.aiff"
+
+        XCTAssertTrue(controller.playNotificationSound(enabled: true, isMutedPackage: false, showFloatingHud: true))
+        XCTAssertEqual(loader.loadedPaths.last, "/System/Library/Sounds/Bottle.aiff")
+
+        controller.syncCallRingState(callState: "ringing", ringEnabled: true, callAlertMode: "popup")
+        XCTAssertEqual(loader.loadedPaths.last, "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/Reflection.m4r")
+
+        // Changing ringtone while actively ringing switches smoothly to the newly selected tone
+        controller.selectedRingtonePath = "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/Opening.m4r"
+        XCTAssertTrue(controller.isRinging)
+        XCTAssertEqual(loader.loadedPaths.last, "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/Opening.m4r")
+        controller.stopRing()
     }
 }
 

@@ -1269,7 +1269,7 @@ struct MainCompanionView: View {
                 }
                 Divider()
                 HStack {
-                    Label("System Notifications", systemImage: "bell")
+                    Label("Notification display", systemImage: "bell")
                     Spacer()
                     Picker("", selection: $appState.systemNotifMode) {
                         Text("Default").tag("default")
@@ -1277,17 +1277,29 @@ struct MainCompanionView: View {
                         Text("System Only").tag("system_only")
                     }
                     .labelsHidden()
-                    .frame(width: 130)
+                    .frame(width: 145)
                 }
                 Divider()
-                HStack {
+                HStack(spacing: 8) {
                     Label("Notification sound", systemImage: "speaker.wave.1")
                     Spacer()
-                    Button("Test Notification Sound") {
+                    Picker("", selection: $appState.notificationSound) {
+                        Text("Default").tag(SoundCatalog.defaultSelectionId)
+                        if !appState.availableSystemSounds.isEmpty {
+                            Divider()
+                            ForEach(appState.availableSystemSounds) { option in
+                                Text(option.title).tag(option.path)
+                            }
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 145)
+                    soundPreviewButton(
+                        isPlaying: false,
+                        helpText: "Test Notification Sound"
+                    ) {
                         appState.testNotificationSound()
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                     Toggle("", isOn: $appState.playNotificationSound)
                         .toggleStyle(.switch)
                         .labelsHidden()
@@ -1326,20 +1338,43 @@ struct MainCompanionView: View {
                         Text("Off").tag("off")
                     }
                     .labelsHidden()
-                    .frame(width: 130)
+                    .frame(width: 145)
                 }
                 Divider()
                 HStack {
                     Label("Ring for calls", systemImage: "speaker.wave.2")
                     Spacer()
-                    Button(appState.isTestRinging ? "Stop Ring" : "Test Ring") {
-                        appState.testCallRing()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                     Toggle("", isOn: $appState.ringForCalls)
                         .toggleStyle(.switch)
                         .labelsHidden()
+                }
+                Divider()
+                HStack(spacing: 8) {
+                    Label("Ringtone", systemImage: "music.note")
+                    Spacer()
+                    Picker("", selection: $appState.callRingtone) {
+                        Text("Default").tag(SoundCatalog.defaultSelectionId)
+                        if !appState.availableRingtones.isEmpty {
+                            Divider()
+                            ForEach(appState.availableRingtones) { option in
+                                Text(option.title).tag(option.path)
+                            }
+                        }
+                        if !appState.availableSystemSounds.isEmpty {
+                            Divider()
+                            ForEach(appState.availableSystemSounds) { option in
+                                Text(option.title).tag(option.path)
+                            }
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 165)
+                    soundPreviewButton(
+                        isPlaying: appState.isTestRinging,
+                        helpText: appState.isTestRinging ? "Stop Ring" : "Test Ring"
+                    ) {
+                        appState.testCallRing()
+                    }
                 }
                 Divider()
                 HStack {
@@ -1424,6 +1459,21 @@ struct MainCompanionView: View {
             .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
         }
+    }
+
+    private func soundPreviewButton(
+        isPlaying: Bool,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: isPlaying ? "stop.circle.fill" : "play.circle")
+                .font(.system(size: 16))
+                .foregroundStyle(isPlaying ? Color.accentColor : Color.secondary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(helpText)
+        .help(helpText)
     }
 
     private var filesSettingsPane: some View {

@@ -1,5 +1,86 @@
 import Foundation
 import AppKit
+import AVFoundation
+
+struct SystemSoundOption: Identifiable, Hashable, Equatable {
+    let id: String
+    let title: String
+    let path: String
+}
+
+enum SoundCatalog {
+    static let defaultSelectionId = "default"
+    static let systemRingtonesDirectory = "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones"
+    static let systemSoundsDirectory = "/System/Library/Sounds"
+    static let supportedExtensions: Set<String> = ["m4r", "aiff", "caf", "wav", "m4a"]
+
+    static func discoverNotificationSounds(
+        soundsDir: String = systemSoundsDirectory,
+        fileManager: FileManager = .default
+    ) -> [SystemSoundOption] {
+        discoverDirectory(at: soundsDir, fileManager: fileManager)
+    }
+
+    static func discoverRingtones(
+        ringtonesDir: String = systemRingtonesDirectory,
+        soundsDir: String = systemSoundsDirectory,
+        fileManager: FileManager = .default
+    ) -> (ringtones: [SystemSoundOption], systemSounds: [SystemSoundOption]) {
+        let ringtones = discoverDirectory(at: ringtonesDir, fileManager: fileManager)
+        let sounds = discoverDirectory(at: soundsDir, fileManager: fileManager)
+        return (ringtones, sounds)
+    }
+
+    static func preferredDefaultRingtonePath(
+        ringtones: [SystemSoundOption],
+        systemSounds: [SystemSoundOption]
+    ) -> String {
+        if let reflection = ringtones.first(where: { $0.path.hasSuffix("/Reflection.m4r") }) {
+            return reflection.path
+        }
+        if let opening = ringtones.first(where: { $0.path.hasSuffix("/Opening.m4r") }) {
+            return opening.path
+        }
+        if let firstRingtone = ringtones.first {
+            return firstRingtone.path
+        }
+        if let ping = systemSounds.first(where: { $0.path.hasSuffix("/Ping.aiff") }) {
+            return ping.path
+        }
+        return defaultSelectionId
+    }
+
+    static func formatDisplayName(forFilename filename: String) -> String {
+        let stem = URL(fileURLWithPath: filename).deletingPathExtension().lastPathComponent
+        if stem.hasSuffix("-EncoreInfinitum") {
+            let base = String(stem.dropLast("-EncoreInfinitum".count))
+            return "\(base) (Encore)"
+        }
+        return stem
+    }
+
+    private static func discoverDirectory(at directoryPath: String, fileManager: FileManager) -> [SystemSoundOption] {
+        guard let entries = try? fileManager.contentsOfDirectory(atPath: directoryPath) else {
+            return []
+        }
+        return entries
+            .filter { file in
+                let ext = URL(fileURLWithPath: file).pathExtension.lowercased()
+                guard supportedExtensions.contains(ext) else { return false }
+                let fullPath = (directoryPath as NSString).appendingPathComponent(file)
+                return fileManager.isReadableFile(atPath: fullPath)
+            }
+            .map { file in
+                let fullPath = (directoryPath as NSString).appendingPathComponent(file)
+                return SystemSoundOption(
+                    id: fullPath,
+                    title: formatDisplayName(forFilename: file),
+                    path: fullPath
+                )
+            }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+}
 
 @MainActor
 protocol SoundInstanceControlling: AnyObject {
@@ -41,13 +122,47 @@ private final class NSSoundAdapter: SoundInstanceControlling {
 }
 
 @MainActor
+private final class AVAudioSoundAdapter: SoundInstanceControlling {
+    private let player: AVAudioPlayer
+
+    init(player: AVAudioPlayer) {
+        self.player = player
+    }
+
+    var loops: Bool {
+        get { player.numberOfLoops < 0 }
+        set { player.numberOfLoops = newValue ? -1 : 0 }
+    }
+
+    var isPlaying: Bool {
+        player.isPlaying
+    }
+
+    func play() -> Bool {
+        player.currentTime = 0
+        player.prepareToPlay()
+        return player.play()
+    }
+
+    func stop() {
+        player.stop()
+        player.currentTime = 0
+    }
+}
+
+@MainActor
 final class NSSystemSoundLoader: SystemSoundLoading {
     func loadSound(atPath path: String) -> SoundInstanceControlling? {
-        guard FileManager.default.isReadableFile(atPath: path),
-              let sound = NSSound(contentsOfFile: path, byReference: true) else {
+        guard FileManager.default.isReadableFile(atPath: path) else {
             return nil
         }
-        return NSSoundAdapter(sound: sound)
+        if let sound = NSSound(contentsOfFile: path, byReference: true) {
+            return NSSoundAdapter(sound: sound)
+        }
+        if let player = try? AVAudioPlayer(contentsOf: URL(fileURLWithPath: path)) {
+            return AVAudioSoundAdapter(player: player)
+        }
+        return nil
     }
 }
 
@@ -71,6 +186,16 @@ final class SoundAlertController {
     private let notificationCandidates: [String]
     private let ringTimeoutSeconds: TimeInterval
     private let notificationCooldownSeconds: TimeInterval
+
+    var selectedRingtonePath: String = SoundCatalog.defaultSelectionId {
+        didSet {
+            guard selectedRingtonePath != oldValue, isRinging else { return }
+            let wasTest = isTestRinging
+            let timeout = wasTest ? min(8.0, ringTimeoutSeconds) : ringTimeoutSeconds
+            _ = startLoopingRing(isTest: wasTest, timeoutSeconds: timeout)
+        }
+    }
+    var selectedNotificationSoundPath: String = SoundCatalog.defaultSelectionId
 
     private var activeRingSound: SoundInstanceControlling?
     private var activeNotifSound: SoundInstanceControlling?
@@ -126,7 +251,7 @@ final class SoundAlertController {
     }
 
     @discardableResult
-    func toggleTestRing(timeoutSeconds: TimeInterval = 5.0) -> Bool {
+    func toggleTestRing(timeoutSeconds: TimeInterval = 8.0) -> Bool {
         if isTestRinging {
             stopRing()
             return false
@@ -149,12 +274,28 @@ final class SoundAlertController {
         playOneShotNotificationSound(recordedAt: nil)
     }
 
+    private func resolvedRingCandidates() -> [String] {
+        guard !selectedRingtonePath.isEmpty,
+              selectedRingtonePath != SoundCatalog.defaultSelectionId else {
+            return ringCandidates
+        }
+        return [selectedRingtonePath] + ringCandidates.filter { $0 != selectedRingtonePath }
+    }
+
+    private func resolvedNotificationCandidates() -> [String] {
+        guard !selectedNotificationSoundPath.isEmpty,
+              selectedNotificationSoundPath != SoundCatalog.defaultSelectionId else {
+            return notificationCandidates
+        }
+        return [selectedNotificationSoundPath] + notificationCandidates.filter { $0 != selectedNotificationSoundPath }
+    }
+
     private func startLoopingRing(isTest: Bool, timeoutSeconds: TimeInterval) -> Bool {
         ringTimeoutTask?.cancel()
         activeRingSound?.stop()
         activeRingSound = nil
 
-        guard let sound = loadFirstAvailable(from: ringCandidates) else {
+        guard let sound = loadFirstAvailable(from: resolvedRingCandidates()) else {
             EcoSyncLogger.log("Sound", "No readable system ring sound found")
             isRinging = false
             isTestRinging = false
@@ -188,7 +329,7 @@ final class SoundAlertController {
     }
 
     private func playOneShotNotificationSound(recordedAt: Date?) -> Bool {
-        guard let sound = loadFirstAvailable(from: notificationCandidates) else {
+        guard let sound = loadFirstAvailable(from: resolvedNotificationCandidates()) else {
             EcoSyncLogger.log("Sound", "No readable system notification sound found")
             return false
         }
