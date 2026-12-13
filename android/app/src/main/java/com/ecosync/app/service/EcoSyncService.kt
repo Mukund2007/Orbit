@@ -113,6 +113,7 @@ data class ServiceStatusSnapshot(
     val mirrorNotifications: Boolean = false,
     val transferProgress: TransferProgress? = null,
     val lastReceivedFileName: String? = null,
+    val lastReceivedFileAtMs: Long? = null,
     val macVolume: Double? = null,
     val macMuted: Boolean = false,
     val macBrightness: Double? = null,
@@ -140,6 +141,7 @@ class EcoSyncService : Service() {
     private lateinit var clipboardHelper: ClipboardSyncHelper
     private lateinit var deviceControlManager: DeviceControlManager
     private lateinit var fileTransferManager: AndroidFileTransferManager
+    private lateinit var notificationFilterStore: NotificationFilterStore
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var wifiManager: WifiManager? = null
@@ -246,6 +248,11 @@ class EcoSyncService : Service() {
         nsdDiscovery = NsdDiscovery(applicationContext)
         clipboardHelper = ClipboardSyncHelper(store.getOrCreateAndroidDeviceId())
         deviceControlManager = DeviceControlManager(applicationContext)
+        notificationFilterStore = NotificationFilterStore(applicationContext)
+        ioExecutor.execute {
+            val installed = NotificationFilterStore.loadInstalledApps(applicationContext)
+            notificationFilterStore.syncInstalledApps(installed.map { it.packageName to it.appName })
+        }
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedAutoSyncClip = prefs.getBoolean(KEY_AUTO_SYNC_CLIPBOARD, false)
         val savedMirrorNotif = prefs.getBoolean(KEY_MIRROR_NOTIFICATIONS, false)
@@ -262,7 +269,11 @@ class EcoSyncService : Service() {
                 updateStatus(transferProgress = progress)
             },
             onFileSaved = { fileName ->
-                updateStatus(lastReceivedFileName = fileName)
+                updateStatus(
+                    transferProgress = null,
+                    lastReceivedFileName = fileName,
+                    lastReceivedFileAtMs = System.currentTimeMillis(),
+                )
             },
         )
         connectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -511,6 +522,15 @@ class EcoSyncService : Service() {
     }
 
     fun isNotificationMirroringEnabled(): Boolean = _status.value.mirrorNotifications
+
+    fun isNotificationPackageMuted(packageName: String, isCall: Boolean): Boolean {
+        if (!::notificationFilterStore.isInitialized) return false
+        return notificationFilterStore.isPackageMuted(packageName, isCall)
+    }
+
+    fun getNotificationFilterStore(): NotificationFilterStore? {
+        return if (::notificationFilterStore.isInitialized) notificationFilterStore else null
+    }
 
     fun setMirrorNotifications(enabled: Boolean) {
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -1402,6 +1422,7 @@ class EcoSyncService : Service() {
         mirrorNotifications: Boolean = _status.value.mirrorNotifications,
         transferProgress: TransferProgress? = _status.value.transferProgress,
         lastReceivedFileName: String? = _status.value.lastReceivedFileName,
+        lastReceivedFileAtMs: Long? = _status.value.lastReceivedFileAtMs,
         macVolume: Double? = _status.value.macVolume,
         macMuted: Boolean = _status.value.macMuted,
         macBrightness: Double? = _status.value.macBrightness,
@@ -1426,6 +1447,7 @@ class EcoSyncService : Service() {
             mirrorNotifications = mirrorNotifications,
             transferProgress = transferProgress,
             lastReceivedFileName = lastReceivedFileName,
+            lastReceivedFileAtMs = lastReceivedFileAtMs,
             macVolume = macVolume,
             macMuted = macMuted,
             macBrightness = macBrightness,

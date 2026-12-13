@@ -8,8 +8,8 @@ import android.content.Context
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,23 +24,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -48,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,35 +60,46 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import com.ecosync.app.BuildConfig
 import com.ecosync.app.R
 import com.ecosync.app.diagnostics.DiagnosticEvent
 import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.service.ClipboardTileService
 import com.ecosync.app.service.ConnectionPhase
+import com.ecosync.app.service.FilterableInstalledApp
+import com.ecosync.app.service.NotificationFilterPolicy
+import com.ecosync.app.service.NotificationFilterStore
 import com.ecosync.app.service.ServiceStatusSnapshot
 import com.ecosync.app.ui.components.EcoSyncIcons
 import com.ecosync.app.ui.components.GlassCard
 import com.ecosync.app.ui.components.segmentedGlassShape
 import com.ecosync.app.ui.theme.EcoSyncColors
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
 enum class SettingsSubPage {
     MAIN,
     PERMISSIONS,
+    NOTIF_APPS,
     DIAGNOSTICS,
 }
 
 @Composable
 fun SettingsTabScreen(
     snapshot: ServiceStatusSnapshot,
+    filterStore: NotificationFilterStore?,
     hasLocalNetPerm: Boolean,
     hasNotifPerm: Boolean,
     hasNotifAccess: Boolean,
@@ -107,11 +121,14 @@ fun SettingsTabScreen(
     onReconnect: () -> Unit,
     onUnpair: () -> Unit,
 ) {
+    val context = LocalContext.current
+    val resolvedFilterStore = remember(filterStore) { filterStore ?: NotificationFilterStore(context) }
     var subPage by rememberSaveable { mutableStateOf(SettingsSubPage.MAIN) }
 
     when (subPage) {
         SettingsSubPage.MAIN -> SettingsMainView(
             snapshot = snapshot,
+            filterStore = resolvedFilterStore,
             hasLocalNetPerm = hasLocalNetPerm,
             hasNotifPerm = hasNotifPerm,
             hasNotifAccess = hasNotifAccess,
@@ -120,6 +137,7 @@ fun SettingsTabScreen(
             hasContactsPerm = hasContactsPerm,
             isBatteryExempt = isBatteryExempt,
             onOpenPermissions = { subPage = SettingsSubPage.PERMISSIONS },
+            onOpenNotifApps = { subPage = SettingsSubPage.NOTIF_APPS },
             onOpenDiagnostics = { subPage = SettingsSubPage.DIAGNOSTICS },
             onOpenNotifListenerSettings = onOpenNotifListenerSettings,
             onSaveDeviceName = onSaveDeviceName,
@@ -148,6 +166,11 @@ fun SettingsTabScreen(
             onOpenAppSettings = onOpenAppSettings,
         )
 
+        SettingsSubPage.NOTIF_APPS -> NotificationAppsView(
+            filterStore = resolvedFilterStore,
+            onBack = { subPage = SettingsSubPage.MAIN },
+        )
+
         SettingsSubPage.DIAGNOSTICS -> DiagnosticsView(
             onBack = { subPage = SettingsSubPage.MAIN },
         )
@@ -157,6 +180,7 @@ fun SettingsTabScreen(
 @Composable
 private fun SettingsMainView(
     snapshot: ServiceStatusSnapshot,
+    filterStore: NotificationFilterStore,
     hasLocalNetPerm: Boolean,
     hasNotifPerm: Boolean,
     hasNotifAccess: Boolean,
@@ -165,6 +189,7 @@ private fun SettingsMainView(
     hasContactsPerm: Boolean,
     isBatteryExempt: Boolean,
     onOpenPermissions: () -> Unit,
+    onOpenNotifApps: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenNotifListenerSettings: () -> Unit,
     onSaveDeviceName: (String) -> Unit,
@@ -177,6 +202,7 @@ private fun SettingsMainView(
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     var eventCount by remember { mutableStateOf(DiagnosticsLog.buffer.snapshot().size) }
+    var notifAppSummary by remember { mutableStateOf("Tap to manage app notifications") }
     var deviceNameDraft by remember(snapshot.androidDeviceName) {
         mutableStateOf(snapshot.androidDeviceName.ifEmpty { Build.MODEL ?: "Android Device" })
     }
@@ -184,6 +210,18 @@ private fun SettingsMainView(
     val allGranted = hasLocalNetPerm && hasNotifPerm && hasNotifAccess &&
         hasPhoneStatePerm && hasAnswerCallPerm && hasContactsPerm && isBatteryExempt
     val isPaired = snapshot.pairedMacName != null || snapshot.phase == ConnectionPhase.CONNECTED
+
+    LaunchedEffect(filterStore) {
+        val apps = withContext(Dispatchers.IO) {
+            val loaded = NotificationFilterStore.loadInstalledApps(context)
+            filterStore.syncInstalledApps(loaded.map { it.packageName to it.appName })
+            loaded
+        }
+        val muted = filterStore.mutedSnapshot()
+        val mutedCount = apps.count { muted.contains(it.packageName) }
+        val allowedCount = (apps.size - mutedCount).coerceAtLeast(0)
+        notifAppSummary = "$allowedCount allowed · $mutedCount muted (filtered on phone)"
+    }
 
     DisposableEffect(Unit) {
         val listener: () -> Unit = { eventCount = DiagnosticsLog.buffer.snapshot().size }
@@ -198,22 +236,30 @@ private fun SettingsMainView(
             .padding(top = 6.dp, bottom = 112.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Top Segmented Hub Stack (Permissions + Diagnostics)
+        // Top Segmented Hub Stack (Permissions + Notification Apps + Diagnostics)
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             GlassNavRow(
                 icon = if (allGranted) Icons.Rounded.Check else Icons.Rounded.Warning,
                 iconTint = if (allGranted) EcoSyncColors.ConnectedGreen else EcoSyncColors.WarningAmber,
                 title = "Permissions",
                 subtitle = if (allGranted) "All permissions granted" else "Tap to review missing permissions",
-                shape = segmentedGlassShape(0, 2),
+                shape = segmentedGlassShape(0, 3),
                 onClick = onOpenPermissions,
+            )
+            GlassNavRow(
+                icon = Icons.Rounded.Notifications,
+                iconTint = MaterialTheme.colorScheme.primary,
+                title = "Notification Apps",
+                subtitle = notifAppSummary,
+                shape = segmentedGlassShape(1, 3),
+                onClick = onOpenNotifApps,
             )
             GlassNavRow(
                 icon = EcoSyncIcons.Terminal,
                 iconTint = MaterialTheme.colorScheme.primary,
                 title = "Diagnostics",
                 subtitle = "$eventCount events · v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})",
-                shape = segmentedGlassShape(1, 2),
+                shape = segmentedGlassShape(2, 3),
                 onClick = onOpenDiagnostics,
             )
         }
@@ -788,6 +834,238 @@ private fun DiagnosticsView(onBack: () -> Unit) {
                                 style = MaterialTheme.typography.bodySmall,
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NotificationAppsView(
+    filterStore: NotificationFilterStore,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    var apps by remember { mutableStateOf<List<FilterableInstalledApp>>(emptyList()) }
+    var mutedSet by remember { mutableStateOf(filterStore.mutedSnapshot()) }
+    var query by remember { mutableStateOf("") }
+    var iconCache by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) {
+            val list = NotificationFilterStore.loadInstalledApps(context)
+            filterStore.syncInstalledApps(list.map { it.packageName to it.appName })
+            list
+        }
+        apps = loaded
+        mutedSet = filterStore.mutedSnapshot()
+
+        val loadedIcons = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            buildMap {
+                for (app in loaded) {
+                    val bmp = runCatching {
+                        pm.getApplicationIcon(app.packageName).toBitmap(width = 72, height = 72).asImageBitmap()
+                    }.getOrNull()
+                    if (bmp != null) {
+                        put(app.packageName, bmp)
+                    }
+                }
+            }
+        }
+        iconCache = loadedIcons
+    }
+
+    val filtered = remember(apps, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) apps
+        else apps.filter {
+            it.appName.lowercase().contains(q) || it.packageName.lowercase().contains(q)
+        }
+    }
+
+    val enabledCount = apps.count { !mutedSet.contains(it.packageName) }
+    val mutedCount = apps.size - enabledCount
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 6.dp, bottom = 104.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SubPageBackHeader(title = "Notification Apps", onBack = onBack)
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Search apps…") },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(18.dp),
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "$enabledCount on · $mutedCount muted (calls never blocked)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        filterStore.allowAll(apps.map { it.packageName })
+                        mutedSet = filterStore.mutedSnapshot()
+                    },
+                    enabled = mutedCount > 0,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("All On", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                    onClick = {
+                        filterStore.resetToPrivacyDefaults(apps.map { it.packageName to it.appName })
+                        mutedSet = filterStore.mutedSnapshot()
+                    },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Privacy", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            GlassCard(
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (apps.isEmpty()) "Loading installed apps…" else "No matching apps",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                itemsIndexed(filtered, key = { _, app -> "${app.packageName}:${app.isWorkProfile}" }) { index, app ->
+                    val isEnabled = !mutedSet.contains(app.packageName)
+                    val isPrivacyDefault = !isEnabled &&
+                        NotificationFilterPolicy.isSensitiveDefaultPackage(app.packageName, app.appName)
+
+                    GlassCard(
+                        shape = segmentedGlassShape(index, filtered.size),
+                        onClick = {
+                            filterStore.setMuted(app.packageName, isEnabled)
+                            mutedSet = filterStore.mutedSnapshot()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            val bmp = iconCache[app.packageName]
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp)),
+                                )
+                            } else {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Notifications,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = app.appName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    if (app.isWorkProfile) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = RoundedCornerShape(5.dp),
+                                        ) {
+                                            Text(
+                                                "Work",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                    if (isPrivacyDefault) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            shape = RoundedCornerShape(5.dp),
+                                        ) {
+                                            Text(
+                                                "Privacy",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = app.packageName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Switch(
+                                checked = isEnabled,
+                                onCheckedChange = { checked ->
+                                    filterStore.setMuted(app.packageName, !checked)
+                                    mutedSet = filterStore.mutedSnapshot()
+                                },
                             )
                         }
                     }

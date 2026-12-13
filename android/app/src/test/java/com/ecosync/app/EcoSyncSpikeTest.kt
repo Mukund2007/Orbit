@@ -39,6 +39,7 @@ import com.ecosync.app.service.CallActionStep
 import com.ecosync.app.service.CallMetadataExtractor
 import com.ecosync.app.service.CallTimingInput
 import com.ecosync.app.service.NotificationBridgeBus
+import com.ecosync.app.service.NotificationFilterPolicy
 import com.ecosync.app.service.TelephonyCallState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1534,6 +1535,53 @@ class EcoSyncSpikeTest {
         NotificationBridgeBus.updateTelephonyState(TelephonyCallState.IDLE, nowMs = 9_000L)
         assertEquals(null, NotificationBridgeBus.offhookTransitionAtMs)
         NotificationBridgeBus.updateTelephonyState(null)
+    }
+
+    @Test
+    fun notificationAppFilterDefaultsSensitiveAppsToMutedAndNeverBlocksCalls() {
+        val sampleApps = listOf(
+            "com.whatsapp" to "WhatsApp",
+            "com.samsung.android.messaging" to "Messages",
+            "com.samsung.android.dialer" to "Phone",
+            "com.google.android.gm" to "Gmail",
+            "com.phonepe.app" to "PhonePe",
+            "com.google.android.apps.authenticator2" to "Authenticator",
+            "com.sbi.lotusintouch" to "YONO SBI",
+        )
+        val defaults = NotificationFilterPolicy.computeDefaultMutedSet(sampleApps)
+        assertTrue(defaults.contains("com.google.android.gm"))
+        assertTrue(defaults.contains("com.phonepe.app"))
+        assertTrue(defaults.contains("com.google.android.apps.authenticator2"))
+        assertTrue(defaults.contains("com.sbi.lotusintouch"))
+        assertFalse(defaults.contains("com.whatsapp"))
+        assertFalse(defaults.contains("com.samsung.android.messaging"))
+        assertFalse(defaults.contains("com.samsung.android.dialer"))
+
+        // Muted non-call notification is dropped BEFORE sending to Mac
+        assertFalse(
+            NotificationSanitizer.shouldMirror(
+                packageName = "com.google.android.gm",
+                isOngoing = false,
+                isGroupSummary = false,
+                isCall = false,
+                title = "Statement ready",
+                text = "Your monthly summary",
+                isPackageBlocked = NotificationFilterPolicy.shouldBlockNotification("com.google.android.gm", isCall = false, mutedPackages = defaults),
+            ),
+        )
+
+        // Incoming/active calls MUST never be blocked even if the package is muted
+        assertTrue(
+            NotificationSanitizer.shouldMirror(
+                packageName = "com.whatsapp",
+                isOngoing = true,
+                isGroupSummary = false,
+                isCall = true,
+                title = "Alex Morgan",
+                text = "Incoming voice call",
+                isPackageBlocked = NotificationFilterPolicy.shouldBlockNotification("com.whatsapp", isCall = true, mutedPackages = setOf("com.whatsapp")),
+            ),
+        )
     }
 }
 

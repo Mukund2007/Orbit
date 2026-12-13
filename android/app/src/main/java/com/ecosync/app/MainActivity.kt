@@ -1,6 +1,7 @@
 package com.ecosync.app
 
 import android.Manifest
+import android.app.DownloadManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.EaseInOutSine
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -29,6 +48,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -40,6 +60,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
@@ -60,9 +81,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,8 +93,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,6 +130,7 @@ import com.ecosync.app.ui.theme.EcoSyncTheme
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -375,6 +406,7 @@ private fun EcoSyncAppScreen(
             } else {
                 SettingsTabScreen(
                     snapshot = snapshot,
+                    filterStore = service?.getNotificationFilterStore(),
                     hasLocalNetPerm = hasLocalNetPerm,
                     hasNotifPerm = hasNotifPerm,
                     hasNotifAccess = hasNotifAccess,
@@ -657,12 +689,50 @@ private fun TopStatusStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
+                val isLiveConnected = snapshot.phase == ConnectionPhase.CONNECTED && !snapshot.isPaused
+                val beaconTransition = rememberInfiniteTransition(label = "statusBeacon")
+                val pulseScale by beaconTransition.animateFloat(
+                    initialValue = 1f,
+                    targetValue = if (isLiveConnected) 1.45f else 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1400, easing = EaseInOutSine),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "pulseScale",
                 )
+                val pulseAlpha by beaconTransition.animateFloat(
+                    initialValue = 0.55f,
+                    targetValue = 0.08f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(1400, easing = EaseInOutSine),
+                        repeatMode = RepeatMode.Reverse,
+                    ),
+                    label = "pulseAlpha",
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(16.dp),
+                ) {
+                    if (isLiveConnected) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .graphicsLayer {
+                                    scaleX = pulseScale
+                                    scaleY = pulseScale
+                                    alpha = pulseAlpha
+                                }
+                                .clip(CircleShape)
+                                .background(dotColor),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(dotColor),
+                    )
+                }
                 Text(
                     text = statusLabel,
                     style = MaterialTheme.typography.titleSmall,
@@ -749,9 +819,45 @@ private fun HomeGlassScreen(
     onReconnect: () -> Unit,
     onRescanQr: () -> Unit,
 ) {
+    val context = LocalContext.current
     val isConnected = snapshot.phase == ConnectionPhase.CONNECTED
     val scrollState = rememberScrollState()
     var isDraggingControl by remember { mutableStateOf(false) }
+    var previousPhase by remember { mutableStateOf(snapshot.phase) }
+    var showConnectedToast by remember { mutableStateOf(false) }
+    var clipboardSentPulse by remember { mutableStateOf(false) }
+    var lastCelebratedFileAtMs by remember { mutableLongStateOf(snapshot.lastReceivedFileAtMs ?: 0L) }
+    var dismissedFileAtMs by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(snapshot.phase) {
+        if (previousPhase != ConnectionPhase.CONNECTED && snapshot.phase == ConnectionPhase.CONNECTED) {
+            showConnectedToast = true
+        } else if (snapshot.phase != ConnectionPhase.CONNECTED) {
+            showConnectedToast = false
+        }
+        previousPhase = snapshot.phase
+    }
+
+    LaunchedEffect(showConnectedToast) {
+        if (showConnectedToast) {
+            delay(3200L)
+            showConnectedToast = false
+        }
+    }
+
+    LaunchedEffect(clipboardSentPulse) {
+        if (clipboardSentPulse) {
+            delay(1400L)
+            clipboardSentPulse = false
+        }
+    }
+
+    LaunchedEffect(snapshot.lastReceivedFileAtMs) {
+        val ts = snapshot.lastReceivedFileAtMs ?: return@LaunchedEffect
+        if (ts > lastCelebratedFileAtMs) {
+            lastCelebratedFileAtMs = ts
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -766,6 +872,42 @@ private fun HomeGlassScreen(
             onTogglePause = onTogglePause,
             onReconnect = onReconnect,
         )
+
+        AnimatedVisibility(
+            visible = showConnectedToast && isConnected,
+            enter = fadeIn(tween(260)) + expandVertically(tween(260)) + scaleIn(
+                initialScale = 0.94f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+            ),
+            exit = fadeOut(tween(280)) + shrinkVertically(tween(260)),
+        ) {
+            GlassCard(
+                shape = CircleShape,
+                tint = EcoSyncColors.ConnectedGreen.copy(alpha = 0.22f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = null,
+                        tint = EcoSyncColors.ConnectedGreen,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Connected to ${snapshot.pairedMacName ?: "Mac"}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
 
         HeroMacGlassCard(
             snapshot = snapshot,
@@ -793,11 +935,15 @@ private fun HomeGlassScreen(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             QuickGlassActionTile(
-                icon = EcoSyncIcons.Clipboard,
-                label = "Clipboard",
+                icon = if (clipboardSentPulse) Icons.Rounded.Check else EcoSyncIcons.Clipboard,
+                label = if (clipboardSentPulse) "Sent" else "Clipboard",
                 enabled = isConnected,
                 emphasized = false,
-                onClick = onSendClipboard,
+                highlightTint = if (clipboardSentPulse) EcoSyncColors.ConnectedGreen.copy(alpha = 0.24f) else null,
+                onClick = {
+                    clipboardSentPulse = true
+                    onSendClipboard()
+                },
                 modifier = Modifier.weight(1f),
             )
             QuickGlassActionTile(
@@ -818,21 +964,24 @@ private fun HomeGlassScreen(
             )
         }
 
-        // File Transfer Progress or Last Saved Banner
-        snapshot.transferProgress?.let { tx ->
+        // File Transfer Progress or Animated Transfer Complete Card
+        val transfer = snapshot.transferProgress
+        val receivedName = snapshot.lastReceivedFileName
+        val receivedAt = snapshot.lastReceivedFileAtMs ?: 0L
+        if (transfer != null) {
             GlassCard(
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val pct = if (tx.totalBytes > 0) (tx.bytesTransferred.toFloat() / tx.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+                    val pct = if (transfer.totalBytes > 0) (transfer.bytesTransferred.toFloat() / transfer.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "${if (tx.isOutbound) "Sending" else "Receiving"} ${tx.fileName}",
+                            "${if (transfer.isOutbound) "Sending" else "Receiving"} ${transfer.fileName}",
                             style = MaterialTheme.typography.titleSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -853,17 +1002,29 @@ private fun HomeGlassScreen(
                     )
                 }
             }
-        } ?: snapshot.lastReceivedFileName?.let { fileName ->
-            GlassCard(
-                shape = RoundedCornerShape(18.dp),
-                tint = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    "Saved $fileName to Downloads/EcoSync",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+        }
+        AnimatedVisibility(
+            visible = transfer == null && receivedName != null && (receivedAt == 0L || receivedAt > dismissedFileAtMs),
+            enter = fadeIn(tween(300)) + expandVertically() + scaleIn(
+                initialScale = 0.92f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+            ),
+            exit = fadeOut(tween(220)) + shrinkVertically() + scaleOut(targetScale = 0.94f),
+        ) {
+            if (receivedName != null) {
+                AnimatedFileReceivedCard(
+                    fileName = receivedName,
+                    triggerKey = receivedAt,
+                    onOpenDownloads = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                    onDismiss = {
+                        dismissedFileAtMs = receivedAt.coerceAtLeast(1L)
+                    },
                 )
             }
         }
@@ -1097,22 +1258,71 @@ private fun HeroMacGlassCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val floatTransition = rememberInfiniteTransition(label = "connectedMacFloat")
+                    val floatY by floatTransition.animateFloat(
+                        initialValue = -3f,
+                        targetValue = 3f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(2400, easing = EaseInOutSine),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                        label = "macFloatY",
+                    )
+                    val haloScale by floatTransition.animateFloat(
+                        initialValue = 1.0f,
+                        targetValue = 1.32f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(2200, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "macHaloScale",
+                    )
+                    val haloAlpha by floatTransition.animateFloat(
+                        initialValue = 0.34f,
+                        targetValue = 0f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(2200, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart,
+                        ),
+                        label = "macHaloAlpha",
+                    )
+
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(66.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(
-                                if (isConnected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                                else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                            ),
+                            .size(80.dp)
+                            .offset(y = if (isConnected) floatY.dp else 0.dp),
                     ) {
-                        Icon(
-                            imageVector = EcoSyncIcons.MacLaptop,
-                            contentDescription = null,
-                            tint = if (isConnected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(34.dp),
-                        )
+                        if (isConnected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(66.dp)
+                                    .graphicsLayer {
+                                        scaleX = haloScale
+                                        scaleY = haloScale
+                                        alpha = haloAlpha
+                                    }
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(66.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(
+                                    if (isConnected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                    else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
+                                ),
+                        ) {
+                            Icon(
+                                imageVector = EcoSyncIcons.MacLaptop,
+                                contentDescription = null,
+                                tint = if (isConnected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp),
+                            )
+                        }
                     }
 
                     Text(
@@ -1214,16 +1424,111 @@ private fun HeroMacGlassCard(
 }
 
 @Composable
+private fun AnimatedFileReceivedCard(
+    fileName: String,
+    triggerKey: Long,
+    onOpenDownloads: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var animStarted by remember(triggerKey, fileName) { mutableStateOf(false) }
+    LaunchedEffect(triggerKey, fileName) {
+        animStarted = true
+    }
+    val checkProgress by animateFloatAsState(
+        targetValue = if (animStarted) 1f else 0f,
+        animationSpec = tween(durationMillis = 520, easing = EaseInOutSine),
+        label = "fileCheckDraw",
+    )
+
+    GlassCard(
+        shape = RoundedCornerShape(22.dp),
+        tint = EcoSyncColors.ConnectedGreen.copy(alpha = 0.16f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(EcoSyncColors.ConnectedGreen.copy(alpha = 0.22f)),
+            ) {
+                Canvas(modifier = Modifier.size(20.dp)) {
+                    val path = Path().apply {
+                        moveTo(size.width * 0.20f, size.height * 0.54f)
+                        lineTo(size.width * 0.42f, size.height * 0.76f)
+                        lineTo(size.width * 0.82f, size.height * 0.28f)
+                    }
+                    val pm = PathMeasure().apply { setPath(path, false) }
+                    val partial = Path()
+                    pm.getSegment(0f, pm.length * checkProgress, partial, true)
+                    drawPath(
+                        path = partial,
+                        color = EcoSyncColors.ConnectedGreen,
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Received $fileName",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "Saved to Downloads/EcoSync",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            FilledTonalButton(
+                onClick = onOpenDownloads,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text("Open", style = MaterialTheme.typography.labelMedium)
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun QuickGlassActionTile(
     icon: ImageVector,
     label: String,
     enabled: Boolean,
     emphasized: Boolean,
+    highlightTint: Color? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isDark = isSystemInDarkTheme()
     val tintColor = when {
+        highlightTint != null -> highlightTint
         !enabled -> if (isDark) Color(0xFF141824).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.45f)
         emphasized -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
         else -> null

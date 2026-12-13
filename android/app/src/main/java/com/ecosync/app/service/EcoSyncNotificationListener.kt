@@ -139,6 +139,7 @@ class EcoSyncNotificationListener : NotificationListenerService() {
                 text = text,
                 isSecret = isSecret,
                 redactedPlaceholder = systemRedactedPlaceholder,
+                isPackageBlocked = service.isNotificationPackageMuted(sbn.packageName, isCall),
             )
         ) {
             return

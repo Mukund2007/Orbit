@@ -340,11 +340,13 @@ object NotificationSanitizer {
         text: String,
         isSecret: Boolean = false,
         redactedPlaceholder: String? = null,
+        isPackageBlocked: Boolean = false,
     ): Boolean {
         if (packageName == SELF_PACKAGE) return false
         if (isGroupSummary) return false
         if (isOngoing && !isCall) return false
         if (isSecret) return false
+        if (!isCall && isPackageBlocked) return false
         if (!redactedPlaceholder.isNullOrBlank() &&
             (text.contains(redactedPlaceholder, ignoreCase = true) ||
                 title.contains(redactedPlaceholder, ignoreCase = true))
