@@ -228,4 +228,34 @@ object EcoSyncIcons {
             }
         }.build()
     }
+
+    val Battery: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "Battery",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(4f, 8.5f)
+                curveTo(4f, 7.67f, 4.67f, 7f, 5.5f, 7f)
+                horizontalLineTo(16.5f)
+                curveTo(17.33f, 7f, 18f, 7.67f, 18f, 8.5f)
+                verticalLineTo(15.5f)
+                curveTo(18f, 16.33f, 17.33f, 17f, 16.5f, 17f)
+                horizontalLineTo(5.5f)
+                curveTo(4.67f, 17f, 4f, 16.33f, 4f, 15.5f)
+                close()
+                moveTo(20f, 10.5f)
+                verticalLineTo(13.5f)
+            }
+        }.build()
+    }
 }

@@ -774,7 +774,7 @@ private fun StatusScreen(
                 ToggleRow(
                     icon = Icons.Rounded.Notifications,
                     title = "Mirror Notifications & Calls",
-                    subtitle = if (hasNotifAccess) "Popups, quick replies & calls on Mac" else "Notification Access needed",
+                    subtitle = if (hasNotifAccess) "Popups, replies & calls on Mac" else "Notification Access needed",
                     checked = snapshot.mirrorNotifications && hasNotifAccess,
                     onCheckedChange = onToggleMirrorNotifications,
                 )
@@ -1289,16 +1289,14 @@ private fun StatusHeroCard(snapshot: ServiceStatusSnapshot) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                if (snapshot.macIsCharging) {
-                                    Icon(
-                                        imageVector = EcoSyncIcons.Bolt,
-                                        contentDescription = "Charging",
-                                        tint = EcoSyncColors.ConnectedGreen,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                }
+                                Icon(
+                                    imageVector = if (snapshot.macIsCharging) EcoSyncIcons.Bolt else EcoSyncIcons.Battery,
+                                    contentDescription = if (snapshot.macIsCharging) "Mac battery charging" else "Mac battery",
+                                    tint = if (snapshot.macIsCharging) EcoSyncColors.ConnectedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp),
+                                )
                                 Text(
                                     "$pct%",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
