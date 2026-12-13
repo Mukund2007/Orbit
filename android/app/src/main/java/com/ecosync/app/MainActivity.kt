@@ -18,8 +18,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,29 +47,31 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -82,11 +84,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -100,6 +105,7 @@ import com.ecosync.app.service.ClipboardTileService
 import com.ecosync.app.service.ConnectionPhase
 import com.ecosync.app.service.EcoSyncService
 import com.ecosync.app.service.ServiceStatusSnapshot
+import com.ecosync.app.ui.components.EcoSyncIcons
 import com.ecosync.app.ui.theme.EcoSyncColors
 import com.ecosync.app.ui.theme.EcoSyncTheme
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -278,18 +284,41 @@ private fun EcoSyncAppScreen(
     val isPaired = snapshot.pairedMacName != null || snapshot.phase == ConnectionPhase.CONNECTED
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            CenterAlignedTopAppBar(
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
                 title = {
-                    Text(
-                        text = if (selectedTab == 1) "Diagnostics" else "EcoSync",
-                        fontWeight = FontWeight.SemiBold,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (selectedTab == 1) "Diagnostics" else "EcoSync",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
+                },
+                actions = {
+                    if (isPaired && selectedTab == 0) {
+                        IconButton(onClick = { service?.reconnectNow() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Reconnect",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 },
             )
         },
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 0.dp,
+            ) {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -309,7 +338,7 @@ private fun EcoSyncAppScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = 16.dp),
         ) {
             if (selectedTab == 0) {
                 if (!isPaired) {
@@ -465,11 +494,12 @@ private fun OnboardingScreen(
             }
         }
 
-        OutlinedCard(
-            shape = RoundedCornerShape(18.dp),
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(26.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 ChecklistRow(
                     title = "Local Network Access",
                     subtitle = if (hasLocalNetPerm) "Allowed on Wi-Fi" else "Required on Android 17 to reach Mac",
@@ -479,7 +509,7 @@ private fun OnboardingScreen(
                     secondaryLabel = if (!hasLocalNetPerm) "Settings" else null,
                     onSecondary = onOpenAppSettings,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 ChecklistRow(
                     title = "Background Service",
                     subtitle = if (hasNotifPerm) "Notification enabled" else "Keeps link alive in background",
@@ -487,7 +517,7 @@ private fun OnboardingScreen(
                     actionLabel = "Enable",
                     onAction = onRequestNotif,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 ChecklistRow(
                     title = "Unrestricted Battery",
                     subtitle = if (isBatteryExempt) "Protected from Samsung sleep" else "Prevents sleep when screen is locked",
@@ -495,7 +525,7 @@ private fun OnboardingScreen(
                     actionLabel = "Allow",
                     onAction = onRequestBatteryExemption,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 val hasCallReady = hasPhoneStatePerm && hasAnswerCallPerm
                 ChecklistRow(
                     title = "Phone & Call Detection",
@@ -517,10 +547,10 @@ private fun OnboardingScreen(
 
         Button(
             onClick = onScanQr,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(20.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
+                .height(54.dp),
         ) {
             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
@@ -620,71 +650,55 @@ private fun StatusScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState, enabled = !isDraggingControl)
-            .padding(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         StatusHeroCard(snapshot = snapshot)
 
-        // Quick Actions
+        // Expressive Quick Actions Row (zero label truncation)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            FilledTonalButton(
+            QuickActionTile(
+                icon = EcoSyncIcons.Clipboard,
+                label = "Clipboard",
                 enabled = isConnected,
+                emphasized = false,
                 onClick = onSendClipboard,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp),
-            ) {
-                Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Send Clipboard", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-
-            Button(
-                enabled = isConnected,
-                onClick = onSendFile,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Send File", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-
-        // Mac Sound & Brightness Controls (distinct non-scrolling cards)
-        if (isConnected) {
-            MacSoundCard(
-                macVolume = snapshot.macVolume ?: 0.5,
-                macMuted = snapshot.macMuted,
-                onVolumeChange = onSetMacVolume,
-                onMutedChange = onSetMacMuted,
-                onDraggingChange = { isDraggingControl = it },
+                modifier = Modifier.weight(1f),
             )
-            MacBrightnessCard(
-                macBrightness = snapshot.macBrightness ?: 0.5,
-                error = snapshot.deviceControlError,
-                onBrightnessChange = onSetMacBrightness,
-                onDraggingChange = { isDraggingControl = it },
+            QuickActionTile(
+                icon = Icons.Rounded.Add,
+                label = "Send File",
+                enabled = isConnected,
+                emphasized = true,
+                onClick = onSendFile,
+                modifier = Modifier.weight(1f),
+            )
+            QuickActionTile(
+                icon = EcoSyncIcons.Wallpaper,
+                label = "Wallpaper",
+                enabled = true,
+                emphasized = false,
+                onClick = onPickWallpaper,
+                modifier = Modifier.weight(1f),
             )
         }
 
         // Active File Transfer Progress
         snapshot.transferProgress?.let { tx ->
-            OutlinedCard(
-                shape = RoundedCornerShape(16.dp),
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val pct = if (tx.totalBytes > 0) (tx.bytesTransferred.toFloat() / tx.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             "${if (tx.isOutbound) "Sending" else "Receiving"} ${tx.fileName}",
@@ -693,73 +707,88 @@ private fun StatusScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Text("${(pct * 100).toInt()}%", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "${(pct * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                     LinearProgressIndicator(
                         progress = { pct },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
+                            .height(7.dp)
                             .clip(CircleShape),
                     )
                 }
             }
         } ?: snapshot.lastReceivedFileName?.let { fileName ->
             Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
                     "Saved $fileName to Downloads/EcoSync",
                     style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
         }
 
-        // Sync Settings Card
-        OutlinedCard(
-            shape = RoundedCornerShape(18.dp),
+        // Remote Controls (unified borderless card, separate non-scrolling sliders)
+        if (isConnected) {
+            SectionHeader("Remote controls")
+            MacControlsCard(
+                macVolume = snapshot.macVolume ?: 0.5,
+                macMuted = snapshot.macMuted,
+                macBrightness = snapshot.macBrightness ?: 0.5,
+                error = snapshot.deviceControlError,
+                onVolumeChange = onSetMacVolume,
+                onMutedChange = onSetMacMuted,
+                onBrightnessChange = onSetMacBrightness,
+                onDraggingChange = { isDraggingControl = it },
+            )
+        }
+
+        // Sync & Continuity Settings
+        SectionHeader("Sync & continuity")
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = RoundedCornerShape(26.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
                 ToggleRow(
+                    icon = EcoSyncIcons.Clipboard,
                     title = "Auto-Sync Mac Clipboard",
                     subtitle = "Paste text copied on your Mac",
                     checked = snapshot.autoSyncClipboard,
                     onCheckedChange = onToggleAutoSyncClipboard,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                )
                 ToggleRow(
+                    icon = Icons.Rounded.Notifications,
                     title = "Mirror Notifications & Calls",
                     subtitle = if (hasNotifAccess) "Popups, quick replies & calls on Mac" else "Notification Access needed",
                     checked = snapshot.mirrorNotifications && hasNotifAccess,
                     onCheckedChange = onToggleMirrorNotifications,
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                OutlinedButton(
-                    onClick = onPickWallpaper,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                ) {
-                    Text("Set Companion Wallpaper")
-                }
             }
         }
 
         // Unreachable Mac Banner
         if (snapshot.isUnreachable && !isConnected) {
-            OutlinedCard(
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                colors = CardDefaults.outlinedCardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
-                ),
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "Can't reach your Mac. Make sure both are on the same Wi-Fi",
                         style = MaterialTheme.typography.bodyMedium,
@@ -767,8 +796,8 @@ private fun StatusScreen(
                         color = MaterialTheme.colorScheme.error,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onReconnect) { Text("Retry") }
-                        OutlinedButton(onClick = onRescanQr) { Text("Scan QR again") }
+                        Button(onClick = onReconnect, shape = RoundedCornerShape(14.dp)) { Text("Retry") }
+                        FilledTonalButton(onClick = onRescanQr, shape = RoundedCornerShape(14.dp)) { Text("Scan QR again") }
                     }
                 }
             }
@@ -776,19 +805,15 @@ private fun StatusScreen(
 
         // Battery / Standby Warning Card
         if (!isBatteryExempt || isStandbyRestricted) {
-            OutlinedCard(
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                colors = CardDefaults.outlinedCardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
-                ),
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Background Reliability Warning",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.error,
                     )
                     Text(
@@ -802,12 +827,12 @@ private fun StatusScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!isBatteryExempt) {
-                            Button(onClick = onRequestBatteryExemption) {
+                            Button(onClick = onRequestBatteryExemption, shape = RoundedCornerShape(14.dp)) {
                                 Text("Allow Unrestricted")
                             }
                         }
                         if (isStandbyRestricted) {
-                            OutlinedButton(onClick = onOpenAppSettings) {
+                            FilledTonalButton(onClick = onOpenAppSettings, shape = RoundedCornerShape(14.dp)) {
                                 Text("Battery Settings")
                             }
                         }
@@ -818,30 +843,18 @@ private fun StatusScreen(
 
         // Attention / Permissions Card (only visible if something needs action)
         if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || !hasNotifAccess || !isBatteryExempt || !hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm) {
-            OutlinedCard(
-                shape = RoundedCornerShape(18.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                colors = CardDefaults.outlinedCardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                ),
+            SectionHeader("Permissions needed")
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(
-                            Icons.Rounded.Notifications,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text("Optional & Required Permissions", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    }
-
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING) {
                         Text("Local Network permission is missing.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = onGrantPermission) { Text("Grant Local Network") }
-                            OutlinedButton(onClick = onOpenAppSettings) { Text("App Settings") }
+                            Button(onClick = onGrantPermission, shape = RoundedCornerShape(14.dp)) { Text("Grant Local Network") }
+                            FilledTonalButton(onClick = onOpenAppSettings, shape = RoundedCornerShape(14.dp)) { Text("App Settings") }
                         }
                     }
 
@@ -852,8 +865,8 @@ private fun StatusScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = onOpenNotifListenerSettings) { Text("Notification Access") }
-                            OutlinedButton(onClick = onOpenAppSettings) { Text("App Settings") }
+                            FilledTonalButton(onClick = onOpenNotifListenerSettings, shape = RoundedCornerShape(14.dp)) { Text("Notification Access") }
+                            OutlinedButton(onClick = onOpenAppSettings, shape = RoundedCornerShape(14.dp)) { Text("App Settings") }
                         }
                     }
 
@@ -865,8 +878,9 @@ private fun StatusScreen(
                                 color = MaterialTheme.colorScheme.error,
                             )
                         }
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = onRequestAnswerCallPerm,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(if (!hasPhoneStatePerm) "Allow Call State & Controls" else "Allow Call Controls & Contact Names")
@@ -874,8 +888,9 @@ private fun StatusScreen(
                     }
 
                     if (!isBatteryExempt) {
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = onRequestBatteryExemption,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text("Allow Unrestricted Battery")
@@ -889,24 +904,31 @@ private fun StatusScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(top = 4.dp, bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             FilledTonalButton(
                 onClick = onReconnect,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
             ) {
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Reconnect")
             }
 
-            TextButton(
+            FilledTonalButton(
                 onClick = onUnpair,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                    contentColor = MaterialTheme.colorScheme.error,
+                ),
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
             ) {
                 Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -917,138 +939,236 @@ private fun StatusScreen(
 }
 
 @Composable
-private fun MacSoundCard(
-    macVolume: Double,
-    macMuted: Boolean,
-    onVolumeChange: (Double) -> Unit,
-    onMutedChange: (Boolean) -> Unit,
-    onDraggingChange: (Boolean) -> Unit,
-) {
-    var volumeDraft by remember(macVolume) { mutableStateOf(macVolume.toFloat()) }
+private fun SectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 6.dp, top = 2.dp),
+    )
+}
 
-    OutlinedCard(
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth(),
+@Composable
+private fun QuickActionTile(
+    icon: ImageVector,
+    label: String,
+    enabled: Boolean,
+    emphasized: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor = when {
+        !enabled -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f)
+        emphasized -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val fgColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        emphasized -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        color = bgColor,
+        contentColor = fgColor,
+        shape = RoundedCornerShape(22.dp),
+        modifier = modifier.height(78.dp),
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("Mac Sound", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text("${(volumeDraft * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalButton(
-                        onClick = {
-                            val next = (volumeDraft - 0.1f).coerceIn(0f, 1f)
-                            volumeDraft = next
-                            onVolumeChange(next.toDouble())
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) { Text("-") }
-                    FilledTonalButton(
-                        onClick = {
-                            val next = (volumeDraft + 0.1f).coerceIn(0f, 1f)
-                            volumeDraft = next
-                            onVolumeChange(next.toDouble())
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) { Text("+") }
-                    FilledTonalButton(
-                        onClick = { onMutedChange(!macMuted) },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    ) {
-                        Text(if (macMuted) "Unmute" else "Mute", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-            Slider(
-                value = volumeDraft,
-                onValueChange = {
-                    onDraggingChange(true)
-                    volumeDraft = it
-                },
-                onValueChangeFinished = {
-                    onDraggingChange(false)
-                    onVolumeChange(volumeDraft.toDouble())
-                },
-                valueRange = 0f..1f,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
             )
         }
     }
 }
 
 @Composable
-private fun MacBrightnessCard(
+private fun MacControlsCard(
+    macVolume: Double,
+    macMuted: Boolean,
     macBrightness: Double,
     error: String?,
+    onVolumeChange: (Double) -> Unit,
+    onMutedChange: (Boolean) -> Unit,
     onBrightnessChange: (Double) -> Unit,
     onDraggingChange: (Boolean) -> Unit,
 ) {
+    var volumeDraft by remember(macVolume) { mutableStateOf(macVolume.toFloat()) }
     var brightnessDraft by remember(macBrightness) { mutableStateOf(macBrightness.toFloat()) }
 
-    OutlinedCard(
-        shape = RoundedCornerShape(18.dp),
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(26.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("Mac Display Brightness", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    Text("${(brightnessDraft * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // Sound row
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (macMuted) EcoSyncIcons.VolumeOff else EcoSyncIcons.VolumeUp,
+                        contentDescription = null,
+                        tint = if (macMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        "Mac Sound",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${(volumeDraft * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(
+                        onClick = { onMutedChange(!macMuted) },
+                        color = if (macMuted) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = if (macMuted) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        shape = CircleShape,
+                    ) {
+                        Text(
+                            text = if (macMuted) "Muted" else "Mute",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalButton(
-                        onClick = {
-                            val next = (brightnessDraft - 0.1f).coerceIn(0f, 1f)
-                            brightnessDraft = next
-                            onBrightnessChange(next.toDouble())
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) { Text("-") }
-                    FilledTonalButton(
-                        onClick = {
-                            val next = (brightnessDraft + 0.1f).coerceIn(0f, 1f)
-                            brightnessDraft = next
-                            onBrightnessChange(next.toDouble())
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    ) { Text("+") }
-                }
+                ControlSliderRow(
+                    value = volumeDraft,
+                    onValueChange = { volumeDraft = it },
+                    onStep = { delta ->
+                        val next = (volumeDraft + delta).coerceIn(0f, 1f)
+                        volumeDraft = next
+                        onVolumeChange(next.toDouble())
+                    },
+                    onDraggingChange = { dragging ->
+                        onDraggingChange(dragging)
+                        if (!dragging) {
+                            onVolumeChange(volumeDraft.toDouble())
+                        }
+                    },
+                )
             }
-            Slider(
-                value = brightnessDraft,
-                onValueChange = {
-                    onDraggingChange(true)
-                    brightnessDraft = it
-                },
-                onValueChangeFinished = {
-                    onDraggingChange(false)
-                    onBrightnessChange(brightnessDraft.toDouble())
-                },
-                valueRange = 0f..1f,
-            )
-            if (!error.isNullOrBlank()) {
-                Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+
+            // Brightness row
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = EcoSyncIcons.Brightness,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        "Mac Display Brightness",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${(brightnessDraft * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                ControlSliderRow(
+                    value = brightnessDraft,
+                    onValueChange = { brightnessDraft = it },
+                    onStep = { delta ->
+                        val next = (brightnessDraft + delta).coerceIn(0f, 1f)
+                        brightnessDraft = next
+                        onBrightnessChange(next.toDouble())
+                    },
+                    onDraggingChange = { dragging ->
+                        onDraggingChange(dragging)
+                        if (!dragging) {
+                            onBrightnessChange(brightnessDraft.toDouble())
+                        }
+                    },
+                )
+                if (!error.isNullOrBlank()) {
+                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun ControlSliderRow(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    onStep: (Float) -> Unit,
+    onDraggingChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        StepIconButton(label = "−", onClick = { onStep(-0.1f) })
+        Slider(
+            value = value,
+            onValueChange = {
+                onDraggingChange(true)
+                onValueChange(it)
+            },
+            onValueChangeFinished = { onDraggingChange(false) },
+            valueRange = 0f..1f,
+            colors = SliderDefaults.colors(
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            ),
+            modifier = Modifier.weight(1f),
+        )
+        StepIconButton(label = "+", onClick = { onStep(0.1f) })
+    }
+}
+
+@Composable
+private fun StepIconButton(
+    label: String,
+    onClick: () -> Unit,
+) {
+    FilledTonalIconButton(
+        onClick = onClick,
+        colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        ),
+        modifier = Modifier.size(32.dp),
+    ) {
+        Text(label, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
     }
 }
 
 @Composable
 private fun ToggleRow(
+    icon: ImageVector,
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -1057,11 +1177,29 @@ private fun ToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (checked) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainerHighest,
+                ),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -1098,20 +1236,22 @@ private fun StatusHeroCard(snapshot: ServiceStatusSnapshot) {
         ConnectionPhase.DISCONNECTED -> Triple(
             "Reconnecting",
             EcoSyncColors.WarningAmber,
-            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.surfaceContainerHighest,
         )
         ConnectionPhase.IDLE -> Triple(
             "Not Paired",
             MaterialTheme.colorScheme.onSurfaceVariant,
-            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.surfaceContainerHighest,
         )
     }
 
-    OutlinedCard(
-        shape = RoundedCornerShape(20.dp),
+    val isConnected = snapshot.phase == ConnectionPhase.CONNECTED
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        shape = RoundedCornerShape(28.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1122,7 +1262,7 @@ private fun StatusHeroCard(snapshot: ServiceStatusSnapshot) {
                     shape = CircleShape,
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -1140,38 +1280,88 @@ private fun StatusHeroCard(snapshot: ServiceStatusSnapshot) {
                     }
                 }
 
-                snapshot.lastLatencyMs?.let { ms ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = CircleShape,
-                    ) {
-                        Text(
-                            "${ms} ms",
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    snapshot.macBatteryPercent?.let { pct ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            shape = CircleShape,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                if (snapshot.macIsCharging) {
+                                    Icon(
+                                        imageVector = EcoSyncIcons.Bolt,
+                                        contentDescription = "Charging",
+                                        tint = EcoSyncColors.ConnectedGreen,
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                }
+                                Text(
+                                    "$pct%",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                )
+                            }
+                        }
+                    }
+
+                    snapshot.lastLatencyMs?.let { ms ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            shape = CircleShape,
+                        ) {
+                            Text(
+                                "${ms} ms",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            Text(
-                snapshot.pairedMacName ?: "Ready to Pair",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (isConnected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        ),
+                ) {
+                    Icon(
+                        imageVector = EcoSyncIcons.MacLaptop,
+                        contentDescription = null,
+                        tint = if (isConnected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
 
-            Text(
-                snapshot.detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            snapshot.lastHeartbeatMs?.let { ts ->
-                Text(
-                    "Last heartbeat · ${timeFormatter.format(Date(ts))}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        snapshot.pairedMacName ?: "Ready to Pair",
+                        style = MaterialTheme.typography.headlineSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subtitleText = if (isConnected && snapshot.lastHeartbeatMs != null) {
+                        "Last heartbeat · ${timeFormatter.format(Date(snapshot.lastHeartbeatMs))}"
+                    } else {
+                        snapshot.detail
+                    }
+                    Text(
+                        subtitleText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -1226,8 +1416,8 @@ private fun DiagnosticsScreen() {
         }
 
         Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(22.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             if (events.isEmpty()) {
