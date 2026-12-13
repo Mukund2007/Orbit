@@ -225,6 +225,7 @@ final class AppState {
 
     var transferProgress: FileTransferProgress?
     var lastReceivedFileName: String?
+    var recentTransferBanner: RecentTransferBanner?
     var mirroredNotifications: [NotifPostPayload] = []
     var notificationHistory: [MirroredHistoryItem] = []
     var activeCall: NotifPostPayload?
@@ -255,6 +256,14 @@ final class AppState {
     private var certFingerprint: String = ""
     private var countdownTimer: Timer?
     private var batteryRefreshTimer: Timer?
+    private var transferBannerDismissTask: Task<Void, Never>?
+
+    struct RecentTransferBanner: Equatable {
+        let id: UUID
+        let fileName: String
+        let isOutbound: Bool
+        let fileURL: URL?
+    }
 
     init() {
         let discovered = SoundCatalog.discoverRingtones()
@@ -314,18 +323,20 @@ final class AppState {
             }
             ftm.onFileReceived = { [weak self] url in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    self.lastReceivedFileName = url.lastPathComponent
-                    if self.activeCall == nil {
-                        self.floatingPopup.showFileReceived(fileName: url.lastPathComponent) {
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        }
-                        self.soundAlerts.playNotificationSound(
-                            enabled: self.playNotificationSound,
-                            isMutedPackage: false,
-                            showFloatingHud: true
-                        )
-                    }
+                    self?.handleFileTransferCompleted(
+                        fileName: url.lastPathComponent,
+                        isOutbound: false,
+                        fileURL: url
+                    )
+                }
+            }
+            ftm.onFileSent = { [weak self] fileName in
+                Task { @MainActor [weak self] in
+                    self?.handleFileTransferCompleted(
+                        fileName: fileName,
+                        isOutbound: true,
+                        fileURL: nil
+                    )
                 }
             }
             self.fileTransferManager = ftm
@@ -830,6 +841,56 @@ final class AppState {
             callAlertMode: callAlertMode,
             callState: "ringing"
         ).postSystemBanner
+    }
+
+    private func handleFileTransferCompleted(
+        fileName: String,
+        isOutbound: Bool,
+        fileURL: URL?
+    ) {
+        transferProgress = nil
+        if !isOutbound {
+            lastReceivedFileName = fileName
+        }
+        let banner = RecentTransferBanner(
+            id: UUID(),
+            fileName: fileName,
+            isOutbound: isOutbound,
+            fileURL: fileURL
+        )
+        recentTransferBanner = banner
+        transferBannerDismissTask?.cancel()
+        transferBannerDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, self?.recentTransferBanner?.id == banner.id else { return }
+            self?.recentTransferBanner = nil
+        }
+
+        guard activeCall == nil else { return }
+        floatingPopup.showFileTransfer(
+            fileName: fileName,
+            isOutbound: isOutbound,
+            onRevealInFinder: fileURL.map { url in
+                { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+        )
+        soundAlerts.playNotificationSound(
+            enabled: playNotificationSound,
+            isMutedPackage: false,
+            showFloatingHud: true
+        )
+    }
+
+    func dismissRecentTransferBanner() {
+        transferBannerDismissTask?.cancel()
+        transferBannerDismissTask = nil
+        recentTransferBanner = nil
+    }
+
+    func revealRecentTransferFile() {
+        guard let url = recentTransferBanner?.fileURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        dismissRecentTransferBanner()
     }
 
     private func startCountdown() {

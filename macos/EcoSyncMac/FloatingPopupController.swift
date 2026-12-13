@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import Observation
+import QuartzCore
 
 @Observable
 @MainActor
@@ -97,23 +98,27 @@ final class FloatingPopupController {
         }
     }
 
-    func showFileReceived(
+    func showFileTransfer(
         fileName: String,
-        onRevealInFinder: @escaping () -> Void
+        isOutbound: Bool,
+        onRevealInFinder: (() -> Void)? = nil
     ) {
         autoHideTask?.cancel()
         callBannerModel = nil
-        let view = FloatingFileReceivedView(
+        let view = FloatingFileTransferView(
             fileName: fileName,
-            onRevealInFinder: {
-                onRevealInFinder()
-                self.hide()
+            isOutbound: isOutbound,
+            onRevealInFinder: onRevealInFinder.map { reveal in
+                {
+                    reveal()
+                    self.hide()
+                }
             },
             onDismiss: {
                 self.hide()
             }
         )
-        present(rootView: view, width: 356, height: 84)
+        present(rootView: view, width: 356, height: 84, animatedDropIn: true)
         autoHideTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled else { return }
@@ -129,7 +134,12 @@ final class FloatingPopupController {
         panel = nil
     }
 
-    private func present<V: View>(rootView: V, width: CGFloat, height: CGFloat) {
+    private func present<V: View>(
+        rootView: V,
+        width: CGFloat,
+        height: CGFloat,
+        animatedDropIn: Bool = false
+    ) {
         let hosting = NSHostingController(rootView: rootView)
         hosting.sizingOptions = []
         hosting.view.autoresizingMask = [.width, .height]
@@ -144,9 +154,26 @@ final class FloatingPopupController {
         if let existing = panel {
             existing.appearance = NSAppearance(named: .darkAqua)
             existing.contentViewController = hosting
-            existing.setFrame(rect, display: true)
+            if animatedDropIn {
+                existing.alphaValue = 0.0
+                existing.setFrame(
+                    NSRect(x: rect.origin.x, y: rect.origin.y + 14, width: rect.width, height: rect.height),
+                    display: true
+                )
+            } else {
+                existing.alphaValue = 1.0
+                existing.setFrame(rect, display: true)
+            }
             hosting.view.layoutSubtreeIfNeeded()
             existing.orderFrontRegardless()
+            if animatedDropIn {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.28
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    existing.animator().alphaValue = 1.0
+                    existing.animator().setFrame(rect, display: true)
+                }
+            }
             return
         }
 
@@ -163,9 +190,26 @@ final class FloatingPopupController {
         p.hasShadow = true
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         p.contentViewController = hosting
-        p.setFrame(rect, display: true)
+        if animatedDropIn {
+            p.alphaValue = 0.0
+            p.setFrame(
+                NSRect(x: rect.origin.x, y: rect.origin.y + 14, width: rect.width, height: rect.height),
+                display: true
+            )
+        } else {
+            p.alphaValue = 1.0
+            p.setFrame(rect, display: true)
+        }
         hosting.view.layoutSubtreeIfNeeded()
         p.orderFrontRegardless()
+        if animatedDropIn {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.28
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                p.animator().alphaValue = 1.0
+                p.animator().setFrame(rect, display: true)
+            }
+        }
         panel = p
     }
 }
@@ -420,32 +464,75 @@ private struct FloatingNotificationBannerView: View {
     }
 }
 
-struct FloatingFileReceivedView: View {
+struct AirSyncTransferCheckBadge: View {
+    let isOutbound: Bool
+    var size: CGFloat = 38
+    @State private var badgePopped = false
+    @State private var waveExpanded = false
+
+    private var accent: Color {
+        .green
+    }
+
+    private var directionColor: Color {
+        isOutbound ? .blue : .green
+    }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(accent.opacity(waveExpanded ? 0.0 : 0.72), lineWidth: 2)
+                .frame(width: size, height: size)
+                .scaleEffect(waveExpanded ? 1.68 : 0.72)
+
+            Circle()
+                .stroke(directionColor.opacity(waveExpanded ? 0.0 : 0.45), lineWidth: 1.5)
+                .frame(width: size, height: size)
+                .scaleEffect(waveExpanded ? 1.42 : 0.65)
+
+            Circle()
+                .fill(accent.opacity(0.22))
+                .frame(width: size, height: size)
+
+            Image(systemName: "checkmark.circle.fill")
+                .font(size >= 36 ? .title3 : .body)
+                .foregroundStyle(accent)
+                .scaleEffect(badgePopped ? 1.0 : 0.62)
+                .opacity(badgePopped ? 1.0 : 0.85)
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Image(systemName: isOutbound ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                .font(.system(size: size >= 36 ? 14 : 11, weight: .bold))
+                .foregroundStyle(directionColor)
+                .background(Circle().fill(.black.opacity(0.75)))
+                .offset(x: 2, y: 2)
+                .scaleEffect(badgePopped ? 1.0 : 0.5)
+        }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.54)) {
+                    badgePopped = true
+                }
+                withAnimation(.easeOut(duration: 0.75)) {
+                    waveExpanded = true
+                }
+            }
+        }
+    }
+}
+
+struct FloatingFileTransferView: View {
     let fileName: String
-    let onRevealInFinder: () -> Void
+    let isOutbound: Bool
+    let onRevealInFinder: (() -> Void)?
     let onDismiss: () -> Void
-    @State private var appeared = false
 
     var body: some View {
         HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(Color.green.opacity(0.20))
-                    .frame(width: 38, height: 38)
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.green)
-                    .scaleEffect(appeared ? 1.0 : 0.45)
-                    .opacity(appeared ? 1.0 : 0.2)
-            }
-            .onAppear {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.62)) {
-                    appeared = true
-                }
-            }
+            AirSyncTransferCheckBadge(isOutbound: isOutbound, size: 38)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("File Received")
+                Text(isOutbound ? "File Sent" : "File Received")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text(fileName)
@@ -454,9 +541,11 @@ struct FloatingFileReceivedView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button("Show", action: onRevealInFinder)
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+            if let onRevealInFinder {
+                Button("Show", action: onRevealInFinder)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark.circle.fill")

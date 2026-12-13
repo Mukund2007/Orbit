@@ -166,13 +166,31 @@ struct MainCompanionView: View {
                 Button {
                     showConnectionPopover.toggle()
                 } label: {
+                    let transferIcon: String = {
+                        if let progress = appState.transferProgress {
+                            return progress.isOutbound ? "arrow.up.doc.fill" : "arrow.down.doc.fill"
+                        }
+                        if appState.recentTransferBanner != nil {
+                            return "checkmark.circle.fill"
+                        }
+                        return "tray.and.arrow.down"
+                    }()
+                    let transferTint: Color = {
+                        if let progress = appState.transferProgress {
+                            return progress.isOutbound ? .blue : .green
+                        }
+                        if appState.recentTransferBanner != nil {
+                            return .green
+                        }
+                        return .white.opacity(0.9)
+                    }()
                     HStack(spacing: 10) {
                         Image(systemName: appState.isConnected ? "wifi" : "wifi.slash")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(appState.isConnected ? .white : .white.opacity(0.5))
-                        Image(systemName: appState.transferProgress != nil ? "arrow.down.doc.fill" : "tray.and.arrow.down")
+                        Image(systemName: transferIcon)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(appState.transferProgress != nil ? .green : .white.opacity(0.9))
+                            .foregroundStyle(transferTint)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
@@ -187,45 +205,117 @@ struct MainCompanionView: View {
 
                 Spacer()
 
-                // Live Stacked Lockscreen Clock or Active Call Mini-Overlay
-                if let call = appState.activeCall {
-                    VStack(spacing: 6) {
-                        Image(systemName: "phone.fill")
-                            .font(.title2)
-                            .foregroundStyle(.green)
-                        Text(NotificationBridge.resolvedCallTitle(for: call, showCallerIdentity: appState.showCallerIdentity))
-                            .font(.headline)
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        if let connectedAt = call.callConnectedAtMs, call.callState == "active" {
-                            TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                                Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
-                                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(.green)
+                // Live Stacked Lockscreen Clock, Transfer Toast, or Active Call Mini-Overlay
+                Group {
+                    if let call = appState.activeCall {
+                        VStack(spacing: 6) {
+                            Image(systemName: "phone.fill")
+                                .font(.title2)
+                                .foregroundStyle(.green)
+                            Text(NotificationBridge.resolvedCallTitle(for: call, showCallerIdentity: appState.showCallerIdentity))
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if let connectedAt = call.callConnectedAtMs, call.callState == "active" {
+                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                    Text(CallDurationFormatter.format(since: connectedAt, now: context.date))
+                                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                                        .foregroundStyle(.green)
+                                }
+                            } else {
+                                let label = call.callState == "unknown" ? "Call" : (call.callState?.capitalized ?? "Ringing")
+                                Text(label)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.8))
                             }
-                        } else {
-                            let label = call.callState == "unknown" ? "Call" : (call.callState?.capitalized ?? "Ringing")
-                            Text(label)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.8))
                         }
-                    }
-                    .padding(14)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                } else {
-                    TimelineView(.periodic(from: .now, by: 15.0)) { context in
-                        let comps = Calendar.current.dateComponents([.hour, .minute], from: context.date)
-                        let hh = String(format: "%02d", comps.hour ?? 0)
-                        let mm = String(format: "%02d", comps.minute ?? 0)
-                        VStack(spacing: -14) {
-                            Text(hh)
-                            Text(mm)
+                        .padding(14)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    } else if let progress = appState.transferProgress {
+                        let frac = progress.totalBytes > 0
+                            ? min(max(Double(progress.bytesTransferred) / Double(progress.totalBytes), 0), 1)
+                            : 0
+                        VStack(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Image(systemName: progress.isOutbound ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(progress.isOutbound ? .blue : .green)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(progress.isOutbound ? "Sending File" : "Receiving File")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.75))
+                                    Text(progress.fileName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Text("\(Int(frac * 100))%")
+                                    .font(.caption2.monospacedDigit().weight(.semibold))
+                                    .foregroundStyle(.white.opacity(0.9))
+                            }
+                            ProgressView(value: frac)
+                                .tint(progress.isOutbound ? .blue : .green)
                         }
-                        .font(.system(size: 62, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.32))
-                        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                        .padding(12)
+                        .frame(maxWidth: 204)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
+                        .transition(.scale(scale: 0.9).combined(with: .opacity))
+                    } else if let banner = appState.recentTransferBanner {
+                        VStack(spacing: 8) {
+                            HStack(spacing: 10) {
+                                AirSyncTransferCheckBadge(isOutbound: banner.isOutbound, size: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(banner.isOutbound ? "Sent File" : "Received File")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.white.opacity(0.75))
+                                    Text(banner.fileName)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Button {
+                                    appState.dismissRecentTransferBanner()
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.white.opacity(0.65))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if banner.fileURL != nil {
+                                Button("Reveal in Finder") {
+                                    appState.revealRecentTransferFile()
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.mini)
+                            }
+                        }
+                        .padding(12)
+                        .frame(maxWidth: 204)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.green.opacity(0.45), lineWidth: 1))
+                        .transition(.asymmetric(insertion: .scale(scale: 0.85).combined(with: .opacity), removal: .opacity))
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 15.0)) { context in
+                            let comps = Calendar.current.dateComponents([.hour, .minute], from: context.date)
+                            let hh = String(format: "%02d", comps.hour ?? 0)
+                            let mm = String(format: "%02d", comps.minute ?? 0)
+                            VStack(spacing: -14) {
+                                Text(hh)
+                                Text(mm)
+                            }
+                            .font(.system(size: 62, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.32))
+                            .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                        }
                     }
                 }
+                .animation(.spring(response: 0.36, dampingFraction: 0.72), value: appState.transferProgress?.transferId)
+                .animation(.spring(response: 0.36, dampingFraction: 0.72), value: appState.recentTransferBanner?.id)
 
                 Spacer()
 

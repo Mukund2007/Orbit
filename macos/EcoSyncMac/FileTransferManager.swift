@@ -41,6 +41,7 @@ final class FileTransferManager: @unchecked Sendable {
 
     var onProgress: ((FileTransferProgress?) -> Void)?
     var onFileReceived: ((URL) -> Void)?
+    var onFileSent: ((String) -> Void)?
 
     init(
         destinationDir: URL? = nil,
@@ -279,11 +280,13 @@ final class FileTransferManager: @unchecked Sendable {
             }
             try await sendComplete(FileCompletePayload(transferId: transferId, sha256: tx.sha256, ok: true))
             EcoSyncLogger.logPublic("File", "Sent transfer id=\(transferId) (\(tx.sizeBytes) bytes)")
+            onProgress?(nil)
+            onFileSent?(tx.fileName)
         } catch {
             EcoSyncLogger.log("File", "Outbound stream failed: \(error)")
             try? await sendComplete(FileCompletePayload(transferId: transferId, sha256: tx.sha256, ok: false))
+            onProgress?(nil)
         }
-        onProgress?(nil)
     }
 
     func cancelOutbound(transferId: String) {

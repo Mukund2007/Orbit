@@ -2427,14 +2427,88 @@ final class EcoSyncServerTests: XCTestCase {
     }
 
     @MainActor
-    func testFloatingFileReceivedBannerRenders() throws {
-        let view = FloatingFileReceivedView(
+    func testFloatingFileTransferBannersRender() throws {
+        let receivedView = FloatingFileTransferView(
             fileName: "vacation_photo.jpg",
+            isOutbound: false,
             onRevealInFinder: {},
             onDismiss: {}
         )
-        let renderer = ImageRenderer(content: view.background(Color.black))
-        XCTAssertNotNil(renderer.cgImage)
+        let receivedRenderer = ImageRenderer(content: receivedView.background(Color.black))
+        XCTAssertNotNil(receivedRenderer.cgImage)
+
+        let sentView = FloatingFileTransferView(
+            fileName: "report.pdf",
+            isOutbound: true,
+            onRevealInFinder: nil,
+            onDismiss: {}
+        )
+        let sentRenderer = ImageRenderer(content: sentView.background(Color.black))
+        XCTAssertNotNil(sentRenderer.cgImage)
+
+        let badgeSent = ImageRenderer(content: AirSyncTransferCheckBadge(isOutbound: true, size: 32).background(Color.black))
+        XCTAssertNotNil(badgeSent.cgImage)
+        let badgeRecv = ImageRenderer(content: AirSyncTransferCheckBadge(isOutbound: false, size: 32).background(Color.black))
+        XCTAssertNotNil(badgeRecv.cgImage)
+    }
+
+    func testFileTransferManagerOutboundFiresOnFileSentAndClearsProgress() async throws {
+        let baseDir = FileManager.default.temporaryDirectory.appendingPathComponent("ecosync_mac_ft_\(UUID().uuidString)", isDirectory: true)
+        let destDir = baseDir.appendingPathComponent("dest", isDirectory: true)
+        let tempDir = baseDir.appendingPathComponent("tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseDir) }
+
+        let payloadBytes = Data((0..<9_876).map { UInt8($0 % 251) })
+        let sourceURL = baseDir.appendingPathComponent("Screenshot_20261213_100258.jpg")
+        try payloadBytes.write(to: sourceURL)
+
+        let sender = FileTransferManager(
+            destinationDir: destDir,
+            tempDir: tempDir,
+            freeSpaceProvider: { 100_000_000 }
+        )
+        var progressEvents: [FileTransferProgress?] = []
+        var sentNames: [String] = []
+        sender.onProgress = { progressEvents.append($0) }
+        sender.onFileSent = { sentNames.append($0) }
+
+        let receiver = FileTransferManager(
+            destinationDir: destDir,
+            tempDir: tempDir,
+            freeSpaceProvider: { 100_000_000 }
+        )
+        var receivedURLs: [URL] = []
+        receiver.onFileReceived = { receivedURLs.append($0) }
+
+        let offer = try sender.prepareOutbound(fileURL: sourceURL)
+        XCTAssertEqual(offer.fileName, "Screenshot_20261213_100258.jpg")
+        XCTAssertEqual(offer.sizeBytes, Int64(payloadBytes.count))
+        let offerResult = receiver.handleOffer(offer)
+        XCTAssertNotNil(try? offerResult.get())
+
+        var completePayload: FileCompletePayload?
+        await sender.streamOutbound(
+            transferId: offer.transferId,
+            sendBinary: { frame in
+                XCTAssertTrue(receiver.handleBinaryChunk(frame))
+            },
+            sendComplete: { payload in
+                completePayload = payload
+            }
+        )
+
+        XCTAssertEqual(completePayload?.ok, true)
+        XCTAssertEqual(completePayload?.sha256, offer.sha256)
+        XCTAssertEqual(sentNames, ["Screenshot_20261213_100258.jpg"])
+        XCTAssertTrue(progressEvents.contains { $0?.isOutbound == true && $0?.bytesTransferred == Int64(payloadBytes.count) })
+        XCTAssertTrue(progressEvents.last as? FileTransferProgress == nil)
+
+        let finalized = receiver.handleComplete(try XCTUnwrap(completePayload))
+        XCTAssertTrue(finalized)
+        XCTAssertEqual(receivedURLs.count, 1)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(receivedURLs.first)), payloadBytes)
     }
 }
 
