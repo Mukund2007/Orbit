@@ -19,7 +19,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseInOutSine
+import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -131,6 +133,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -859,6 +862,18 @@ private fun HomeGlassScreen(
         }
     }
 
+    val transfer = snapshot.transferProgress
+    val completedFileName = snapshot.lastReceivedFileName
+    val completedFileAt = snapshot.lastReceivedFileAtMs ?: 0L
+    val completedIsOutbound = snapshot.lastCompletedFileIsOutbound
+
+    LaunchedEffect(completedFileAt, completedFileName) {
+        if (completedFileName != null && completedFileAt > 0L && completedFileAt > dismissedFileAtMs) {
+            delay(6500L)
+            dismissedFileAtMs = completedFileAt
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -929,6 +944,44 @@ private fun HomeGlassScreen(
             }
         }
 
+        // Live File Transfer Progress or AirSync-style Sent / Received Ripple Banner
+        AnimatedVisibility(
+            visible = transfer != null,
+            enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(180)) + shrinkVertically(tween(180)),
+        ) {
+            if (transfer != null) {
+                ActiveFileTransferCard(transfer = transfer)
+            }
+        }
+        AnimatedVisibility(
+            visible = transfer == null && completedFileName != null && (completedFileAt == 0L || completedFileAt > dismissedFileAtMs),
+            enter = fadeIn(tween(280)) + expandVertically(tween(280)) + scaleIn(
+                initialScale = 0.90f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMediumLow),
+            ),
+            exit = fadeOut(tween(240)) + shrinkVertically(tween(220)) + scaleOut(targetScale = 0.94f),
+        ) {
+            if (completedFileName != null) {
+                AnimatedTransferCompleteCard(
+                    fileName = completedFileName,
+                    isOutbound = completedIsOutbound,
+                    macName = snapshot.pairedMacName,
+                    triggerKey = completedFileAt,
+                    onOpenDownloads = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    },
+                    onDismiss = {
+                        dismissedFileAtMs = completedFileAt.coerceAtLeast(1L)
+                    },
+                )
+            }
+        }
+
         // Expressive Quick Actions (Clipboard | Send File | Wallpaper)
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -962,71 +1015,6 @@ private fun HomeGlassScreen(
                 onClick = onPickWallpaper,
                 modifier = Modifier.weight(1f),
             )
-        }
-
-        // File Transfer Progress or Animated Transfer Complete Card
-        val transfer = snapshot.transferProgress
-        val receivedName = snapshot.lastReceivedFileName
-        val receivedAt = snapshot.lastReceivedFileAtMs ?: 0L
-        if (transfer != null) {
-            GlassCard(
-                shape = RoundedCornerShape(22.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val pct = if (transfer.totalBytes > 0) (transfer.bytesTransferred.toFloat() / transfer.totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "${if (transfer.isOutbound) "Sending" else "Receiving"} ${transfer.fileName}",
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            "${(pct * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { pct },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(CircleShape),
-                    )
-                }
-            }
-        }
-        AnimatedVisibility(
-            visible = transfer == null && receivedName != null && (receivedAt == 0L || receivedAt > dismissedFileAtMs),
-            enter = fadeIn(tween(300)) + expandVertically() + scaleIn(
-                initialScale = 0.92f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-            ),
-            exit = fadeOut(tween(220)) + shrinkVertically() + scaleOut(targetScale = 0.94f),
-        ) {
-            if (receivedName != null) {
-                AnimatedFileReceivedCard(
-                    fileName = receivedName,
-                    triggerKey = receivedAt,
-                    onOpenDownloads = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                            )
-                        }
-                    },
-                    onDismiss = {
-                        dismissedFileAtMs = receivedAt.coerceAtLeast(1L)
-                    },
-                )
-            }
         }
 
         // Remote Controls Glass Card (when connected)
@@ -1424,25 +1412,34 @@ private fun HeroMacGlassCard(
 }
 
 @Composable
-private fun AnimatedFileReceivedCard(
-    fileName: String,
-    triggerKey: Long,
-    onOpenDownloads: () -> Unit,
-    onDismiss: () -> Unit,
+private fun ActiveFileTransferCard(
+    transfer: com.ecosync.app.network.TransferProgress,
 ) {
-    var animStarted by remember(triggerKey, fileName) { mutableStateOf(false) }
-    LaunchedEffect(triggerKey, fileName) {
-        animStarted = true
+    val rawPct = if (transfer.totalBytes > 0L) {
+        (transfer.bytesTransferred.toFloat() / transfer.totalBytes.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
     }
-    val checkProgress by animateFloatAsState(
-        targetValue = if (animStarted) 1f else 0f,
-        animationSpec = tween(durationMillis = 520, easing = EaseInOutSine),
-        label = "fileCheckDraw",
+    val smoothPct by animateFloatAsState(
+        targetValue = rawPct,
+        animationSpec = tween(durationMillis = 160, easing = EaseOutCubic),
+        label = "fileTransferPct",
     )
+    val bobTransition = rememberInfiniteTransition(label = "transferArrowBob")
+    val arrowOffset by bobTransition.animateFloat(
+        initialValue = if (transfer.isOutbound) 2.5f else -2.5f,
+        targetValue = if (transfer.isOutbound) -2.5f else 2.5f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 620, easing = EaseInOutSine),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "arrowFloatOffset",
+    )
+    val accentColor = if (transfer.isOutbound) MaterialTheme.colorScheme.primary else EcoSyncColors.ConnectedGreen
 
     GlassCard(
         shape = RoundedCornerShape(22.dp),
-        tint = EcoSyncColors.ConnectedGreen.copy(alpha = 0.16f),
+        tint = accentColor.copy(alpha = 0.14f),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1455,47 +1452,203 @@ private fun AnimatedFileReceivedCard(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(EcoSyncColors.ConnectedGreen.copy(alpha = 0.22f)),
+                    .background(accentColor.copy(alpha = 0.22f)),
             ) {
-                Canvas(modifier = Modifier.size(20.dp)) {
-                    val path = Path().apply {
-                        moveTo(size.width * 0.20f, size.height * 0.54f)
-                        lineTo(size.width * 0.42f, size.height * 0.76f)
-                        lineTo(size.width * 0.82f, size.height * 0.28f)
-                    }
-                    val pm = PathMeasure().apply { setPath(path, false) }
-                    val partial = Path()
-                    pm.getSegment(0f, pm.length * checkProgress, partial, true)
-                    drawPath(
-                        path = partial,
-                        color = EcoSyncColors.ConnectedGreen,
-                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                Icon(
+                    imageVector = if (transfer.isOutbound) EcoSyncIcons.ArrowUp else EcoSyncIcons.ArrowDown,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .offset(y = arrowOffset.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${if (transfer.isOutbound) "Sending" else "Receiving"} ${transfer.fileName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "${(smoothPct * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accentColor,
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { smoothPct },
+                    color = accentColor,
+                    trackColor = accentColor.copy(alpha = 0.18f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape),
+                )
+                Text(
+                    text = "${formatTransferBytes(transfer.bytesTransferred)} / ${formatTransferBytes(transfer.totalBytes)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+private fun formatTransferBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(java.util.Locale.US, "%.0f KB", kb)
+    val mb = kb / 1024.0
+    return String.format(java.util.Locale.US, "%.1f MB", mb)
+}
+
+@Composable
+private fun AnimatedTransferCompleteCard(
+    fileName: String,
+    isOutbound: Boolean,
+    macName: String?,
+    triggerKey: Long,
+    onOpenDownloads: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val checkProgress = remember(triggerKey, fileName, isOutbound) { Animatable(0f) }
+    val rippleProgress = remember(triggerKey, fileName, isOutbound) { Animatable(0f) }
+    val badgeScale = remember(triggerKey, fileName, isOutbound) { Animatable(0.76f) }
+
+    LaunchedEffect(triggerKey, fileName, isOutbound) {
+        // Settle past the document-picker / sheet close animation so the celebration reads clearly.
+        delay(150L)
+        launch {
+            badgeScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.50f, stiffness = Spring.StiffnessMediumLow),
+            )
+        }
+        launch {
+            rippleProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 820, easing = EaseOutCubic),
+            )
+        }
+        delay(70L)
+        checkProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 480, easing = EaseInOutSine),
+        )
+    }
+
+    val accent = EcoSyncColors.ConnectedGreen
+    val dirColor = if (isOutbound) MaterialTheme.colorScheme.primary else accent
+
+    GlassCard(
+        shape = RoundedCornerShape(22.dp),
+        tint = accent.copy(alpha = 0.16f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val p = rippleProgress.value
+                    if (p in 0.01f..0.99f) {
+                        val maxRadius = size.minDimension * 0.56f
+                        drawCircle(
+                            color = accent.copy(alpha = (1f - p) * 0.55f),
+                            radius = maxRadius * (0.45f + 0.55f * p),
+                            style = Stroke(width = 2.dp.toPx()),
+                        )
+                        val p2 = (p - 0.18f).coerceIn(0f, 1f)
+                        if (p2 > 0f && p2 < 1f) {
+                            drawCircle(
+                                color = dirColor.copy(alpha = (1f - p2) * 0.38f),
+                                radius = maxRadius * (0.42f + 0.58f * p2),
+                                style = Stroke(width = 1.4.dp.toPx()),
+                            )
+                        }
+                    }
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .graphicsLayer {
+                            scaleX = badgeScale.value
+                            scaleY = badgeScale.value
+                        }
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.24f)),
+                ) {
+                    Canvas(modifier = Modifier.size(20.dp)) {
+                        val path = Path().apply {
+                            moveTo(size.width * 0.20f, size.height * 0.54f)
+                            lineTo(size.width * 0.42f, size.height * 0.76f)
+                            lineTo(size.width * 0.82f, size.height * 0.28f)
+                        }
+                        val pm = PathMeasure().apply { setPath(path, false) }
+                        val partial = Path()
+                        pm.getSegment(0f, pm.length * checkProgress.value, partial, true)
+                        drawPath(
+                            path = partial,
+                            color = accent,
+                            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                    }
                 }
             }
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Received $fileName",
+                    text = if (isOutbound) "Sent $fileName" else "Received $fileName",
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = "Saved to Downloads/EcoSync",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = if (isOutbound) EcoSyncIcons.ArrowUp else EcoSyncIcons.ArrowDown,
+                        contentDescription = null,
+                        tint = dirColor,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = if (isOutbound) "Delivered to ${macName ?: "Mac"}" else "Saved to Downloads/EcoSync",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
-            FilledTonalButton(
-                onClick = onOpenDownloads,
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text("Open", style = MaterialTheme.typography.labelMedium)
+            if (!isOutbound) {
+                FilledTonalButton(
+                    onClick = onOpenDownloads,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Text("Open", style = MaterialTheme.typography.labelMedium)
+                }
             }
 
             Box(

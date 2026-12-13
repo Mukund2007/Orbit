@@ -519,4 +519,52 @@ object EcoSyncIcons {
             }
         }.build()
     }
+
+    val ArrowUp: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ArrowUp",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 19f)
+                verticalLineTo(5f)
+                moveTo(6.5f, 10.5f)
+                lineTo(12f, 5f)
+                lineTo(17.5f, 10.5f)
+            }
+        }.build()
+    }
+
+    val ArrowDown: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "ArrowDown",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            path(
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 5f)
+                verticalLineTo(19f)
+                moveTo(6.5f, 13.5f)
+                lineTo(12f, 19f)
+                lineTo(17.5f, 13.5f)
+            }
+        }.build()
+    }
 }

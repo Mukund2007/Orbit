@@ -13,6 +13,7 @@ import com.ecosync.app.protocol.EcoSyncProtocol
 import com.ecosync.app.protocol.FileCompletePayload
 import com.ecosync.app.protocol.FileOfferPayload
 import java.io.File
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
@@ -31,6 +32,7 @@ class AndroidFileTransferManager private constructor(
     private val tempDir: File,
     private val onProgress: (TransferProgress?) -> Unit,
     private val onFileSaved: (String) -> Unit,
+    private val onFileSent: (String) -> Unit = {},
     private val maxInFlightBytes: Long = DEFAULT_MAX_IN_FLIGHT_BYTES,
     private val freeSpaceProvider: () -> Long = { queryAvailableBytes(tempDir) },
 ) {
@@ -38,11 +40,13 @@ class AndroidFileTransferManager private constructor(
         context: Context,
         onProgress: (TransferProgress?) -> Unit,
         onFileSaved: (String) -> Unit,
+        onFileSent: (String) -> Unit = {},
     ) : this(
         context = context.applicationContext,
         tempDir = context.applicationContext.cacheDir,
         onProgress = onProgress,
         onFileSaved = onFileSaved,
+        onFileSent = onFileSent,
         maxInFlightBytes = DEFAULT_MAX_IN_FLIGHT_BYTES,
         freeSpaceProvider = { queryAvailableBytes(context.applicationContext.cacheDir) },
     )
@@ -51,11 +55,15 @@ class AndroidFileTransferManager private constructor(
         tempDir: File,
         maxInFlightBytes: Long = DEFAULT_MAX_IN_FLIGHT_BYTES,
         freeSpaceProvider: () -> Long = { queryAvailableBytes(tempDir) },
+        onProgress: (TransferProgress?) -> Unit = {},
+        onFileSaved: (String) -> Unit = {},
+        onFileSent: (String) -> Unit = {},
     ) : this(
         context = null,
         tempDir = tempDir,
-        onProgress = {},
-        onFileSaved = {},
+        onProgress = onProgress,
+        onFileSaved = onFileSaved,
+        onFileSent = onFileSent,
         maxInFlightBytes = maxInFlightBytes,
         freeSpaceProvider = freeSpaceProvider,
     )
@@ -72,7 +80,8 @@ class AndroidFileTransferManager private constructor(
 
     private data class OutboundTx(
         val id: UUID,
-        val uri: Uri,
+        val uri: Uri? = null,
+        val localFile: File? = null,
         val fileName: String,
         val sizeBytes: Long,
         val sha256: String,
@@ -229,30 +238,40 @@ class AndroidFileTransferManager private constructor(
             }
         }
 
-        val digest = MessageDigest.getInstance("SHA-256")
-        var counted = 0L
-        cr.openInputStream(uri)?.use { input ->
-            val buf = ByteArray(65_536)
-            while (true) {
-                val read = input.read(buf)
-                if (read <= 0) break
-                digest.update(buf, 0, read)
-                counted += read
-            }
-        } ?: return null
+        val (sha, counted) = cr.openInputStream(uri)?.use { sha256AndCount(it) } ?: return null
 
         val finalSize = if (size > 0) size else counted
         if (finalSize > EcoSyncProtocol.MAX_FILE_SIZE_BYTES) return null
 
-        val sha = digest.digest().joinToString("") { "%02x".format(it) }
         val safeName = BinaryChunkCodec.sanitizeFileName(displayName)
         val uuid = UUID.randomUUID()
-        outbound[uuid] = OutboundTx(uuid, uri, safeName, finalSize, sha)
+        outbound[uuid] = OutboundTx(uuid, uri = uri, fileName = safeName, sizeBytes = finalSize, sha256 = sha)
         return FileOfferPayload(
             transferId = uuid.toString(),
             fileName = safeName,
             sizeBytes = finalSize,
             mimeType = cr.getType(uri) ?: "application/octet-stream",
+            sha256 = sha,
+        )
+    }
+
+    internal fun prepareOutboundFile(
+        file: File,
+        mimeType: String = "application/octet-stream",
+    ): FileOfferPayload? {
+        if (!file.isFile) return null
+        val (sha, counted) = file.inputStream().use { sha256AndCount(it) }
+        val finalSize = if (file.length() > 0L) file.length() else counted
+        if (finalSize > EcoSyncProtocol.MAX_FILE_SIZE_BYTES) return null
+
+        val safeName = BinaryChunkCodec.sanitizeFileName(file.name)
+        val uuid = UUID.randomUUID()
+        outbound[uuid] = OutboundTx(uuid, localFile = file, fileName = safeName, sizeBytes = finalSize, sha256 = sha)
+        return FileOfferPayload(
+            transferId = uuid.toString(),
+            fileName = safeName,
+            sizeBytes = finalSize,
+            mimeType = mimeType,
             sha256 = sha,
         )
     }
@@ -269,8 +288,10 @@ class AndroidFileTransferManager private constructor(
         }
         val tx = outbound.remove(uuid) ?: return
         try {
-            val cr = context?.contentResolver ?: throw IllegalStateException("No context")
-            cr.openInputStream(tx.uri)?.use { input ->
+            val stream = tx.localFile?.inputStream()
+                ?: tx.uri?.let { context?.contentResolver?.openInputStream(it) }
+                ?: throw IllegalStateException("Cannot open input stream")
+            stream.use { input ->
                 val buf = ByteArray(EcoSyncProtocol.MAX_FILE_CHUNK_BYTES)
                 var offset = 0L
                 while (true) {
@@ -283,9 +304,10 @@ class AndroidFileTransferManager private constructor(
                     offset += read
                     onProgress(TransferProgress(transferId, tx.fileName, offset, tx.sizeBytes, isOutbound = true))
                 }
-            } ?: throw IllegalStateException("Cannot open input stream")
+            }
             sendComplete(tx.sha256, true)
             DiagnosticsLog.record("File", "Sent ${tx.fileName} (${tx.sizeBytes} bytes)")
+            onFileSent(tx.fileName)
         } catch (e: Exception) {
             DiagnosticsLog.record("File", "Send failed for ${tx.fileName}: ${e.message}")
             sendComplete(tx.sha256, false)
@@ -334,17 +356,20 @@ class AndroidFileTransferManager private constructor(
         resolver.update(uri, values, null, null)
     }
 
-    private fun sha256File(file: File): String {
+    private fun sha256File(file: File): String =
+        file.inputStream().use { sha256AndCount(it).first }
+
+    private fun sha256AndCount(input: InputStream): Pair<String, Long> {
         val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buf = ByteArray(65_536)
-            while (true) {
-                val read = input.read(buf)
-                if (read <= 0) break
-                digest.update(buf, 0, read)
-            }
+        var counted = 0L
+        val buf = ByteArray(65_536)
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            digest.update(buf, 0, read)
+            counted += read
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return digest.digest().joinToString("") { "%02x".format(it) } to counted
     }
 
     companion object {

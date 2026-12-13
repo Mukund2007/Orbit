@@ -113,6 +113,7 @@ data class ServiceStatusSnapshot(
     val mirrorNotifications: Boolean = false,
     val transferProgress: TransferProgress? = null,
     val lastReceivedFileName: String? = null,
+    val lastCompletedFileIsOutbound: Boolean = false,
     val lastReceivedFileAtMs: Long? = null,
     val macVolume: Double? = null,
     val macMuted: Boolean = false,
@@ -272,6 +273,15 @@ class EcoSyncService : Service() {
                 updateStatus(
                     transferProgress = null,
                     lastReceivedFileName = fileName,
+                    lastCompletedFileIsOutbound = false,
+                    lastReceivedFileAtMs = System.currentTimeMillis(),
+                )
+            },
+            onFileSent = { fileName ->
+                updateStatus(
+                    transferProgress = null,
+                    lastReceivedFileName = fileName,
+                    lastCompletedFileIsOutbound = true,
                     lastReceivedFileAtMs = System.currentTimeMillis(),
                 )
             },
@@ -1422,6 +1432,7 @@ class EcoSyncService : Service() {
         mirrorNotifications: Boolean = _status.value.mirrorNotifications,
         transferProgress: TransferProgress? = _status.value.transferProgress,
         lastReceivedFileName: String? = _status.value.lastReceivedFileName,
+        lastCompletedFileIsOutbound: Boolean = _status.value.lastCompletedFileIsOutbound,
         lastReceivedFileAtMs: Long? = _status.value.lastReceivedFileAtMs,
         macVolume: Double? = _status.value.macVolume,
         macMuted: Boolean = _status.value.macMuted,
@@ -1447,6 +1458,7 @@ class EcoSyncService : Service() {
             mirrorNotifications = mirrorNotifications,
             transferProgress = transferProgress,
             lastReceivedFileName = lastReceivedFileName,
+            lastCompletedFileIsOutbound = lastCompletedFileIsOutbound,
             lastReceivedFileAtMs = lastReceivedFileAtMs,
             macVolume = macVolume,
             macMuted = macMuted,

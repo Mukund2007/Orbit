@@ -1583,6 +1583,60 @@ class EcoSyncSpikeTest {
             ),
         )
     }
+
+    @Test
+    fun androidFileTransferCallbacksReportProgressSentAndSaved() {
+        val tempDir = java.nio.file.Files.createTempDirectory("ecosync_ft_anim_").toFile()
+        try {
+            val sourceFile = java.io.File(tempDir, "Screenshot_20261213_100258.jpg").apply {
+                writeBytes(ByteArray(12_345) { (it % 251).toByte() })
+            }
+            val senderProgress = mutableListOf<com.ecosync.app.network.TransferProgress?>()
+            val sentNames = mutableListOf<String>()
+            val sender = AndroidFileTransferManager(
+                tempDir = tempDir,
+                freeSpaceProvider = { 100_000_000L },
+                onProgress = { senderProgress.add(it) },
+                onFileSent = { sentNames.add(it) },
+            )
+            val offer = sender.prepareOutboundFile(sourceFile, "image/jpeg")!!
+            assertEquals("Screenshot_20261213_100258.jpg", offer.fileName)
+            assertEquals(12_345L, offer.sizeBytes)
+
+            val savedNames = mutableListOf<String>()
+            val receiverProgress = mutableListOf<com.ecosync.app.network.TransferProgress?>()
+            val receiver = AndroidFileTransferManager(
+                tempDir = tempDir,
+                freeSpaceProvider = { 100_000_000L },
+                onProgress = { receiverProgress.add(it) },
+                onFileSaved = { savedNames.add(it) },
+            )
+            assertTrue(receiver.handleOffer(offer).first)
+
+            var completeHash = ""
+            var completeOk = false
+            sender.streamOutbound(
+                transferId = offer.transferId,
+                sendBinary = { frame -> receiver.handleBinaryChunk(frame) },
+                sendComplete = { sha, ok ->
+                    completeHash = sha
+                    completeOk = ok
+                },
+            )
+            assertTrue(completeOk)
+            assertEquals(offer.sha256, completeHash)
+            assertEquals(listOf("Screenshot_20261213_100258.jpg"), sentNames)
+            assertTrue(senderProgress.any { it?.isOutbound == true && it.bytesTransferred == 12_345L })
+            assertEquals(null, senderProgress.last())
+
+            assertTrue(receiver.handleComplete(FileCompletePayload(offer.transferId, completeHash, true)))
+            assertEquals(listOf("Screenshot_20261213_100258.jpg"), savedNames)
+            assertTrue(receiverProgress.any { it?.isOutbound == false && it.bytesTransferred == 12_345L })
+            assertEquals(null, receiverProgress.last())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
 
 private class FakeX509Certificate(private val derBytes: ByteArray) : X509Certificate() {
