@@ -316,6 +316,8 @@ private fun EcoSyncAppScreen(
                     OnboardingScreen(
                         hasLocalNetPerm = hasLocalNetPerm,
                         hasNotifPerm = hasNotifPerm,
+                        hasPhoneStatePerm = hasPhoneStatePerm,
+                        hasAnswerCallPerm = hasAnswerCallPerm,
                         isBatteryExempt = isBatteryExempt,
                         snapshot = snapshot,
                         qrError = qrError,
@@ -325,6 +327,15 @@ private fun EcoSyncAppScreen(
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
+                        },
+                        onRequestCallPerms = {
+                            callPermLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ANSWER_PHONE_CALLS,
+                                    Manifest.permission.READ_PHONE_STATE,
+                                    Manifest.permission.READ_CONTACTS,
+                                ),
+                            )
                         },
                         onRequestBatteryExemption = { openBatteryOptimizationSettings(activity) },
                         onScanQr = {
@@ -405,12 +416,15 @@ private fun EcoSyncAppScreen(
 private fun OnboardingScreen(
     hasLocalNetPerm: Boolean,
     hasNotifPerm: Boolean,
+    hasPhoneStatePerm: Boolean,
+    hasAnswerCallPerm: Boolean,
     isBatteryExempt: Boolean,
     snapshot: ServiceStatusSnapshot,
     qrError: String?,
     onRequestLocalNet: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onRequestNotif: () -> Unit,
+    onRequestCallPerms: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onScanQr: () -> Unit,
 ) {
@@ -480,6 +494,21 @@ private fun OnboardingScreen(
                     done = isBatteryExempt,
                     actionLabel = "Allow",
                     onAction = onRequestBatteryExemption,
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                val hasCallReady = hasPhoneStatePerm && hasAnswerCallPerm
+                ChecklistRow(
+                    title = "Phone & Call Detection",
+                    subtitle = when {
+                        hasCallReady -> "Call ringing, timer & Answer/End enabled"
+                        !hasPhoneStatePerm -> "Recommended: lets EcoSync read RINGING vs active calls accurately"
+                        else -> "Recommended: allow Answer Phone Calls for Mac call controls"
+                    },
+                    done = hasCallReady,
+                    actionLabel = "Allow",
+                    onAction = onRequestCallPerms,
+                    secondaryLabel = if (!hasCallReady) "Settings" else null,
+                    onSecondary = onOpenAppSettings,
                 )
             }
         }
@@ -829,11 +858,18 @@ private fun StatusScreen(
                     }
 
                     if (!hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm) {
+                        if (!hasPhoneStatePerm) {
+                            Text(
+                                "Phone state permission missing — call alerts fall back to notification metadata.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                         OutlinedButton(
                             onClick = onRequestAnswerCallPerm,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Allow Call Controls & Contact Names")
+                            Text(if (!hasPhoneStatePerm) "Allow Call State & Controls" else "Allow Call Controls & Contact Names")
                         }
                     }
 

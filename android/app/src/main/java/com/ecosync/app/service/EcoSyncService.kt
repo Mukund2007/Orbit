@@ -1203,21 +1203,25 @@ class EcoSyncService : Service() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         if (callStateCallback != null) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            NotificationBridgeBus.updateTelephonyState(null)
+            DiagnosticsLog.record("Call", "READ_PHONE_STATE missing; TelephonyCallback disabled (notification fallback active)")
             return
         }
         val tm = telephonyManager ?: return
         try {
             val cb = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
                 override fun onCallStateChanged(state: Int) {
-                    if (state == TelephonyManager.CALL_STATE_IDLE) {
-                        NotificationBridgeBus.listenerRef?.get()?.onCellularCallIdle()
-                    }
+                    val nowMs = System.currentTimeMillis()
+                    NotificationBridgeBus.updateTelephonyState(state, nowMs)
+                    DiagnosticsLog.record("Call", "Telephony state changed -> ${TelephonyCallState.name(state)}")
+                    NotificationBridgeBus.listenerRef?.get()?.onTelephonyCallStateChanged(state, nowMs)
                 }
             }
             tm.registerTelephonyCallback(mainExecutor, cb)
             callStateCallback = cb
             DiagnosticsLog.record("Call", "Registered TelephonyCallback for call state sync")
         } catch (e: Exception) {
+            NotificationBridgeBus.updateTelephonyState(null)
             DiagnosticsLog.record("Call", "TelephonyCallback registration failed: ${e.message}")
         }
     }

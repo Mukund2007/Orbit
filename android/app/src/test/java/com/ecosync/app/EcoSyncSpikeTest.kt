@@ -38,6 +38,8 @@ import com.ecosync.app.service.CallActionRouter
 import com.ecosync.app.service.CallActionStep
 import com.ecosync.app.service.CallMetadataExtractor
 import com.ecosync.app.service.CallTimingInput
+import com.ecosync.app.service.NotificationBridgeBus
+import com.ecosync.app.service.TelephonyCallState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1417,6 +1419,121 @@ class EcoSyncSpikeTest {
         assertEquals("+1 415-555-0192", NotificationSanitizer.scrubTitle("+1 415-555-0192", isCall = false))
         assertEquals("JZ-JioBal-S", NotificationSanitizer.scrubTitle("JZ-JioBal-S", isCall = false))
         assertEquals("OTP Service", NotificationSanitizer.scrubTitle("OTP Service", isCall = true))
+    }
+
+    @Test
+    fun samsungIncomingCallUsesAuthoritativeTelephonyRingingThenOffhookTimerAndNonEnglishFallback() {
+        val notifWhenMs = 1_700_000_000_000L
+        val offhookAtMs = 1_700_000_006_000L
+
+        // 1. Samsung-like fixture: no answer intent, no callType, no chronometer, "Incoming call", telephony RINGING
+        val samsungRinging = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = false,
+                hasDeclineIntent = false,
+                hasHangUpIntent = false,
+                callType = -1,
+                showsChronometer = false,
+                notifWhenMs = notifWhenMs,
+                text = "Incoming call",
+                subText = "",
+                nowMs = 1_700_000_004_000L,
+                telephonyState = TelephonyCallState.RINGING,
+                isSystemDialer = true,
+            ),
+        )
+        assertEquals("ringing", samsungRinging.state)
+        assertEquals(null, samsungRinging.connectedAtMs)
+        assertEquals(null, samsungRinging.elapsedMs)
+
+        // 2. Transitions RINGING -> OFFHOOK: active with timer starting at OFFHOOK (NOT notif.when)
+        val samsungOffhook = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = false,
+                hasDeclineIntent = false,
+                hasHangUpIntent = false,
+                callType = -1,
+                showsChronometer = false,
+                notifWhenMs = notifWhenMs,
+                text = "Ongoing call",
+                subText = "",
+                nowMs = 1_700_000_009_000L,
+                telephonyState = TelephonyCallState.OFFHOOK,
+                telephonyOffhookAtMs = offhookAtMs,
+                isSystemDialer = true,
+                previousState = "ringing",
+                previousNotifWhenMs = notifWhenMs,
+            ),
+        )
+        assertEquals("active", samsungOffhook.state)
+        assertEquals(offhookAtMs, samsungOffhook.connectedAtMs)
+        assertEquals(3_000L, samsungOffhook.elapsedMs)
+
+        // 3. Telephony IDLE -> ended
+        val ended = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = false,
+                hasDeclineIntent = false,
+                hasHangUpIntent = false,
+                callType = -1,
+                showsChronometer = false,
+                notifWhenMs = notifWhenMs,
+                text = "",
+                subText = "",
+                nowMs = 1_700_000_012_000L,
+                telephonyState = TelephonyCallState.IDLE,
+                isSystemDialer = true,
+            ),
+        )
+        assertEquals("ended", ended.state)
+        assertEquals(null, ended.connectedAtMs)
+
+        // 4. Non-English notification text ("Appel entrant" / Hindi) works via telephony, and falls back to "unknown" (never "active") when telephony missing
+        val frenchRinging = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = false,
+                hasDeclineIntent = false,
+                hasHangUpIntent = false,
+                callType = -1,
+                showsChronometer = false,
+                notifWhenMs = notifWhenMs,
+                text = "Appel entrant",
+                subText = "",
+                nowMs = 1_700_000_003_000L,
+                telephonyState = TelephonyCallState.RINGING,
+            ),
+        )
+        assertEquals("ringing", frenchRinging.state)
+        assertEquals(null, frenchRinging.connectedAtMs)
+
+        val unknownFallback = CallMetadataExtractor.extract(
+            CallTimingInput(
+                hasAnswerIntent = false,
+                hasDeclineIntent = false,
+                hasHangUpIntent = false,
+                callType = -1,
+                showsChronometer = false,
+                notifWhenMs = notifWhenMs,
+                text = "कॉल आ रही है",
+                subText = "",
+                nowMs = 1_700_000_003_000L,
+                telephonyState = null,
+            ),
+        )
+        assertEquals("unknown", unknownFallback.state)
+        assertEquals(null, unknownFallback.connectedAtMs)
+        assertEquals(null, unknownFallback.elapsedMs)
+
+        // 5. NotificationBridgeBus records OFFHOOK transition timestamp cleanly and clears on IDLE
+        NotificationBridgeBus.updateTelephonyState(TelephonyCallState.RINGING, nowMs = 1_000L)
+        assertEquals(null, NotificationBridgeBus.offhookTransitionAtMs)
+        NotificationBridgeBus.updateTelephonyState(TelephonyCallState.OFFHOOK, nowMs = 5_000L)
+        assertEquals(5_000L, NotificationBridgeBus.offhookTransitionAtMs)
+        NotificationBridgeBus.updateTelephonyState(TelephonyCallState.OFFHOOK, nowMs = 7_500L)
+        assertEquals(5_000L, NotificationBridgeBus.offhookTransitionAtMs)
+        NotificationBridgeBus.updateTelephonyState(TelephonyCallState.IDLE, nowMs = 9_000L)
+        assertEquals(null, NotificationBridgeBus.offhookTransitionAtMs)
+        NotificationBridgeBus.updateTelephonyState(null)
     }
 }
 

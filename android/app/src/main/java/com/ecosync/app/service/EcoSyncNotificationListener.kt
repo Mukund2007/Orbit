@@ -21,6 +21,7 @@ import android.telecom.TelecomManager
 import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.ecosync.app.BuildConfig
 import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.protocol.EcoSyncProtocol
 import com.ecosync.app.protocol.NotifPostPayload
@@ -33,6 +34,27 @@ object NotificationBridgeBus {
     var serviceRef: WeakReference<EcoSyncService>? = null
     @Volatile
     var listenerRef: WeakReference<EcoSyncNotificationListener>? = null
+    @Volatile
+    var currentTelephonyState: Int? = null
+        private set
+    @Volatile
+    var offhookTransitionAtMs: Long? = null
+        private set
+
+    fun updateTelephonyState(state: Int?, nowMs: Long = System.currentTimeMillis()) {
+        val prev = currentTelephonyState
+        currentTelephonyState = state
+        when (state) {
+            TelephonyCallState.OFFHOOK -> {
+                if (prev != TelephonyCallState.OFFHOOK || offhookTransitionAtMs == null) {
+                    offhookTransitionAtMs = nowMs
+                }
+            }
+            else -> {
+                offhookTransitionAtMs = null
+            }
+        }
+    }
 }
 
 class EcoSyncNotificationListener : NotificationListenerService() {
@@ -40,6 +62,10 @@ class EcoSyncNotificationListener : NotificationListenerService() {
     private data class CachedEntry(
         val sbnKey: String,
         val packageName: String,
+        val appName: String,
+        val title: String,
+        val text: String,
+        val postTimeMs: Long,
         val replyAction: Notification.Action?,
         val answerAction: PendingIntent?,
         val declineAction: PendingIntent?,
@@ -120,10 +146,41 @@ class EcoSyncNotificationListener : NotificationListenerService() {
 
         val notifId = NotificationSanitizer.hashKey(sbn.key)
         val replyAction = findReplyAction(notif)
+        val appName = resolveAppName(sbn.packageName)
 
         val prevEntry = cache[notifId]
-        val callDetails = if (isCall) extractCallDetails(notif, extras, prevEntry) else null
+        val hasPhoneStatePerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_PHONE_STATE,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (isCall && !hasPhoneStatePerm) {
+            DiagnosticsLog.record("Call", "READ_PHONE_STATE missing during call; falling back to notification metadata")
+        }
+        val telephonyState = if (hasPhoneStatePerm) NotificationBridgeBus.currentTelephonyState else null
+        val telephonyOffhookAtMs = if (hasPhoneStatePerm) NotificationBridgeBus.offhookTransitionAtMs else null
+
+        val callDetails = if (isCall) {
+            extractCallDetails(
+                packageName = sbn.packageName,
+                notif = notif,
+                extras = extras,
+                previousEntry = prevEntry,
+                telephonyState = telephonyState,
+                telephonyOffhookAtMs = telephonyOffhookAtMs,
+                hasPhoneStatePerm = hasPhoneStatePerm,
+            )
+        } else {
+            null
+        }
         val displayTitle = if (isCall) resolveCallerDisplayName(extras, rawTitle) else rawTitle
+
+        if (isCall && callDetails?.state == "ended") {
+            if (prevEntry != null) {
+                cache.remove(notifId)
+                service.sendMirroredDismiss(notifId)
+            }
+            return
+        }
 
         if (cache.size > 200) {
             cache.clear()
@@ -131,6 +188,10 @@ class EcoSyncNotificationListener : NotificationListenerService() {
         cache[notifId] = CachedEntry(
             sbnKey = sbn.key,
             packageName = sbn.packageName,
+            appName = appName,
+            title = displayTitle,
+            text = text,
+            postTimeMs = sbn.postTime,
             replyAction = replyAction,
             answerAction = callDetails?.answerIntent,
             declineAction = callDetails?.declineIntent,
@@ -141,7 +202,6 @@ class EcoSyncNotificationListener : NotificationListenerService() {
             connectedAtMs = callDetails?.connectedAtMs,
         )
 
-        val appName = resolveAppName(sbn.packageName)
         val scrubbedTitle = NotificationSanitizer.scrubTitle(displayTitle, isCall = isCall)
         val payload = NotifPostPayload(
             notifId = notifId,
@@ -199,6 +259,49 @@ class EcoSyncNotificationListener : NotificationListenerService() {
             true to null
         } catch (e: Exception) {
             false to (e.message ?: "Reply failed")
+        }
+    }
+
+    fun onTelephonyCallStateChanged(state: Int, nowMs: Long) {
+        val service = NotificationBridgeBus.serviceRef?.get() ?: return
+        if (state == TelephonyCallState.IDLE) {
+            onCellularCallIdle()
+            return
+        }
+        val activeDialerEntries = cache.entries
+            .filter { it.value.isCall && CallActionRouter.isSystemDialerPackage(it.value.packageName) }
+            .toList()
+        for ((notifId, entry) in activeDialerEntries) {
+            val nextState = when (state) {
+                TelephonyCallState.RINGING -> "ringing"
+                TelephonyCallState.OFFHOOK -> "active"
+                else -> continue
+            }
+            val connectedAtMs = if (nextState == "active") {
+                NotificationBridgeBus.offhookTransitionAtMs ?: nowMs
+            } else {
+                null
+            }
+            val elapsedMs = connectedAtMs?.let { (nowMs - it).coerceAtLeast(0L) }
+            if (entry.callState == nextState && entry.connectedAtMs == connectedAtMs) continue
+
+            cache[notifId] = entry.copy(callState = nextState, connectedAtMs = connectedAtMs)
+            val payload = NotifPostPayload(
+                notifId = notifId,
+                packageName = entry.packageName,
+                appName = entry.appName,
+                title = NotificationSanitizer.truncate(entry.title, EcoSyncProtocol.MAX_NOTIF_TITLE_CHARS),
+                text = NotificationSanitizer.truncate(entry.text, EcoSyncProtocol.MAX_NOTIF_TEXT_CHARS),
+                timestampMs = entry.postTimeMs,
+                canReply = false,
+                replyLabel = null,
+                isCall = true,
+                callState = nextState,
+                callConnectedAtMs = connectedAtMs,
+                callElapsedMs = elapsedMs,
+            )
+            DiagnosticsLog.record("Call", "Telephony state update state=$nextState elapsedMs=${elapsedMs ?: -1}")
+            service.sendMirroredNotification(payload)
         }
     }
 
@@ -345,20 +448,29 @@ class EcoSyncNotificationListener : NotificationListenerService() {
     }
 
     private fun extractCallDetails(
+        packageName: String,
         notif: Notification,
         extras: Bundle,
         previousEntry: CachedEntry?,
+        telephonyState: Int?,
+        telephonyOffhookAtMs: Long?,
+        hasPhoneStatePerm: Boolean,
     ): CallDetails {
         // Check Android 12+ Notification.CallStyle extras first
-        var answer = getParcelableCompat(extras, Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)
-        var decline = getParcelableCompat(extras, Notification.EXTRA_DECLINE_INTENT, PendingIntent::class.java)
+        val answerExtra = getParcelableCompat(extras, Notification.EXTRA_ANSWER_INTENT, PendingIntent::class.java)
+        val declineExtra = getParcelableCompat(extras, Notification.EXTRA_DECLINE_INTENT, PendingIntent::class.java)
         val hangUp = getParcelableCompat(extras, Notification.EXTRA_HANG_UP_INTENT, PendingIntent::class.java)
+
+        var answer = answerExtra
+        var decline = declineExtra
+        var legacyMatched = false
 
         // Fallback to Notification.Action buttons if CallStyle extras are absent
         if (answer == null && decline == null && hangUp == null) {
             val (a, d) = findLegacyCallActions(notif)
             answer = a
             decline = d
+            legacyMatched = (a != null || d != null)
         }
 
         val callType = extras.getInt(Notification.EXTRA_CALL_TYPE, -1)
@@ -366,6 +478,7 @@ class EcoSyncNotificationListener : NotificationListenerService() {
         val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
             ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        val nowMs = System.currentTimeMillis()
 
         val timing = CallMetadataExtractor.extract(
             CallTimingInput(
@@ -377,12 +490,30 @@ class EcoSyncNotificationListener : NotificationListenerService() {
                 notifWhenMs = notif.`when`,
                 text = text,
                 subText = subText,
-                nowMs = System.currentTimeMillis(),
+                nowMs = nowMs,
+                telephonyState = telephonyState,
+                telephonyOffhookAtMs = telephonyOffhookAtMs,
+                isSystemDialer = CallActionRouter.isSystemDialerPackage(packageName),
                 previousState = previousEntry?.callState,
                 previousNotifWhenMs = previousEntry?.notifWhenMs,
                 previousConnectedAtMs = previousEntry?.connectedAtMs,
             ),
         )
+
+        if (BuildConfig.DEBUG) {
+            val actionTitles = notif.actions?.mapNotNull { it.title?.toString()?.trim()?.takeIf { t -> t.isNotEmpty() } }
+                ?.joinToString(",")
+                ?.ifEmpty { "none" }
+                ?: "none"
+            val telLabel = if (!hasPhoneStatePerm) "NO_PERMISSION" else TelephonyCallState.name(telephonyState)
+            DiagnosticsLog.record(
+                "CallDebug",
+                "pkg=$packageName cat=${notif.category ?: "null"} tpl=${extras.getString(Notification.EXTRA_TEMPLATE) ?: "null"} " +
+                    "extras(ans=${answerExtra != null},dec=${declineExtra != null},hang=${hangUp != null}) " +
+                    "callType=$callType chrono=$showsChronometer actions=[$actionTitles] " +
+                    "legacyMatched=$legacyMatched telephony=$telLabel chosen=${timing.state}",
+            )
+        }
 
         return CallDetails(
             state = timing.state,
