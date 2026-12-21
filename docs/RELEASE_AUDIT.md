@@ -31,7 +31,7 @@ The visible Mac buttons and Android actions were traced to handlers for pairing 
 - The Mac debug app builds locally, includes its Orbit app icon, and launches under the Orbit display name.
 - The Mac full test suite passed on the local Mac with 65 tests and no test failures. The sound-alert initializer and test connection callback were updated to address Swift 6 concurrency warnings.
 - After the Mac restart, the Samsung reconnected over Wi-Fi. Logs show wallpaper sync and heartbeat replies on the live connection.
-- GitHub Actions started separate Android and macOS workflow runs after publication. Their hosted-runner results are pending.
+- GitHub Android CI passed. The first macOS CI run exposed the missing local Xcode config, which is now created by the workflow. The corrected macOS CI run passed without signing secrets.
 
 ## Before a friend-facing release
 
