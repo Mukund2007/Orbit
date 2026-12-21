@@ -54,29 +54,14 @@ ecosync/
 
 ---
 
-## Build, Test & Run
+## Download and Install
 
-### Downloads
+Get Orbit from the [GitHub Releases page](https://github.com/Mukund2007/Orbit/releases). The Mac release will be an `Orbit-macOS.dmg`. Open the disk image, drag **Orbit** into **Applications**, then launch it. The Android release will be a separate APK for direct installation, with an AAB reserved for Google Play.
 
-Orbit's source is public, but installable GitHub releases are not available yet. The [Releases page](https://github.com/Mukund2007/Orbit/releases) will carry separate Android and macOS packages after platform signing is configured.
+Installers will appear after Mac Developer ID signing and Apple notarization are configured. The repo currently has source and CI builds, with no friend-ready installer files yet.
 
-### macOS
-```bash
-cd macos
-cp Local.xcconfig.example Local.xcconfig   # set DEVELOPMENT_TEAM
-xcodegen generate
-cd ..
-xcodebuild test -project macos/EcoSyncMac.xcodeproj -scheme EcoSyncMac -destination 'platform=macOS'
-```
-
-### Android
-```bash
-cd android
-# Ensure local.properties contains sdk.dir=/Users/<you>/Library/Android/sdk
-./gradlew testDebugUnitTest assembleDebug
-~/Library/Android/sdk/platform-tools/adb -s <SERIAL> install -r app/build/outputs/apk/debug/app-debug.apk
-```
+Developers can find local build and test commands in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ### GitHub checks
 
-Android and macOS have separate GitHub Actions workflows. Each runs when its app or the shared protocol changes. The workflows validate builds and tests. Friend-facing downloads are not configured until platform signing is ready. See [`docs/RELEASE_AUDIT.md`](docs/RELEASE_AUDIT.md) for the remaining store and distribution work.
+Android and macOS have separate GitHub Actions workflows. Each runs when its app or the shared protocol changes. The workflows validate builds and tests. See [`docs/RELEASING.md`](docs/RELEASING.md) for signing and release steps, and [`docs/RELEASE_AUDIT.md`](docs/RELEASE_AUDIT.md) for the remaining store work.

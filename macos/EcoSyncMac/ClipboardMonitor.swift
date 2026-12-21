@@ -88,7 +88,7 @@ final class ClipboardMonitor {
         return true
     }
 
-    nonisolated static func containsSensitivePasteboardType(_ types: [NSPasteboard.PasteboardType]) -> Bool {
+    static func containsSensitivePasteboardType(_ types: [NSPasteboard.PasteboardType]) -> Bool {
         types.contains { ignoredTypes.contains($0) }
     }
 
