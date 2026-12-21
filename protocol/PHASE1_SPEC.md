@@ -30,25 +30,12 @@ Every WebSocket text frame is a UTF-8 JSON object matching this envelope:
 
 ---
 
-## 2. QR Code Pairing Payload
+## 2. Nearby pairing
 
-The QR code is **only generated while the Mac "Pair" window is open**.  
-Encoding format: UTF-8 JSON (or `ecosync://pair?d=<base64url>`).
-
-```json
-{
-  "v": 1,
-  "deviceId": "mac-uuid-v4",
-  "deviceName": "My MacBook Pro",
-  "host": "192.168.1.42",
-  "port": 8443,
-  "certFingerprint": "SHA256:AB:CD:...",
-  "pairToken": "64-char-hex-random-token"
-}
-```
+The Mac advertises the certificate fingerprint in the Bonjour TXT field `fp`. Android uses the resolved endpoint and the fingerprint to establish pinned TLS. Discovery is unauthenticated. The user must compare the displayed Mac ID (the first 12 hex characters of the fingerprint) on both screens before entering the code.
 
 ### Pairing Token & Rate-Limiting Rules
-- **`pairToken`** is cryptographically random (32 bytes / 64 hex chars), **single-use**, and **expires after 5 minutes**.
+- **`pairToken`** in the nearby flow is an eight-digit, single-use random code generated only when the user opens the pairing window. It expires after five minutes. Never advertise it or include it in logs.
 - Closing the Pair window immediately invalidates any active `pairToken`.
 - Failed `hello` pairing attempts are **rate-limited**, and the Pair window **automatically closes after 3 failed attempts** (invalidating the token).
 
@@ -59,7 +46,7 @@ Encoding format: UTF-8 JSON (or `ecosync://pair?d=<base64url>`).
 ### 3.1 `hello` (Android → Mac)
 Sent by Android immediately after the TLS WebSocket connection opens.
 
-- **Initial pairing** (using `pairToken` from QR):
+- **Initial pairing** (using `pairToken` from the Mac window):
   ```json
   {
     "deviceId": "android-uuid-v4",
@@ -150,16 +137,24 @@ Sent when the user triggers **Unpair** on either device.
   - **Android**: If no `pong` arrives within **10s** of sending `ping`, Android closes the WebSocket and initiates reconnect.
   - **Mac**: If no inbound frame (`ping` or any valid frame) is received for **35s**, Mac closes the connection and marks the device Disconnected.
 - **Android Reconnect & Discovery**:
+  - Send only `hello` until the Mac returns `pair_ok`. A pre-authentication ordering error (`Authenticate with hello first` or `Not authenticated`) retains the saved pairing. An explicit rejection of the stored secret or device identity still clears it.
+  - Probe the saved address while discovering the paired device. If its Bonjour announcement arrives during backoff, retry immediately even if the address is unchanged. Ignore results from cancelled scans.
   - Exponential backoff: `1s → 2s → 4s → 8s → 16s → 30s` (cap).
   - Reset backoff immediately on `ConnectivityManager.NetworkCallback` Wi-Fi availability/change events.
   - Use `NsdManager` (`_ecosync._tcp`) to resolve the Mac's current LAN IP and port (falling back to the last known host/port when mDNS is unavailable, e.g. phone hotspot).
 
 ---
 
+### Nearby lists and reconnect hints
+
+Both roles advertise `_ecosync._tcp`. Macs publish their device ID, fingerprint and protocol version. Android advertises `role=phone`, a model name with a temporary suffix and an ephemeral TCP port while visible. It omits the device ID. Android excludes phone records from Mac discovery. The Mac lists only phone records. An optional `nearbyName` in the authenticated Android device state correlates a visible row with an active connection. Names are never credentials.
+
+The phone port accepts a single plaintext hint, `EcoSync/1 reconnect <macDeviceId>` followed by LF. The identifier is already public in Bonjour. The phone sends no reply, limits input to 128 bytes and rate-limits requests. Only a matching saved Mac with auto-reconnect enabled and no active or paused session can trigger a retry. The phone ignores the sender’s address and uses the existing discovery, certificate pinning and authentication flow. First-time connections still require one-time code approval.
+
 ## 5. Security & Credential Storage Requirements
 
 1. **TLS Certificate Pinning (Android)**:
-   - Pin the Mac's self-signed X.509 certificate **SHA-256 fingerprint** (`certFingerprint`) obtained from the QR code.
+   - Pin the Mac's self-signed X.509 certificate **SHA-256 fingerprint** (`certFingerprint`) from discovery after the user verifies the Mac ID.
    - **Never** use a trust-all `X509TrustManager`.
    - `HostnameVerifier` may skip hostname matching **only** because the connection is authenticated via the pinned certificate fingerprint.
 2. **Credential Storage**:

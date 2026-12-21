@@ -1,6 +1,6 @@
-# EcoSync — Android ↔ macOS Local Wi-Fi Ecosystem
+# Orbit — Android ↔ macOS Local Wi-Fi Companion
 
-A native, privacy-first local Wi-Fi companion connecting **Android** (Kotlin + Jetpack Compose, `minSdk 29`, `targetSdk 37`) and **macOS** (Swift + SwiftUI, macOS `14.0+`) over a pinned **TLS 1.3 WebSocket** with **Bonjour / mDNS (`_ecosync._tcp`)** discovery—no cloud relay required.
+Orbit connects **Android** (Kotlin + Jetpack Compose, `minSdk 29`, `targetSdk 37`) and **macOS** (Swift + SwiftUI, macOS `14.0+`) over a pinned **TLS 1.3 WebSocket** with **Bonjour / mDNS (`_ecosync._tcp`)** discovery. Devices communicate over the local network without a cloud relay.
 
 ---
 
@@ -10,6 +10,7 @@ A native, privacy-first local Wi-Fi companion connecting **Android** (Kotlin + J
 ecosync/
 ├── README.md                  # Project overview, architecture, and build/test guide
 ├── .gitignore                 # Xcode, Android, Gradle, and local secret exclusions
+├── .github/workflows/         # Separate Android and macOS CI builds
 ├── protocol/
 │   ├── PHASE1_SPEC.md         # Pairing, TLS pinning, heartbeat, reconnect, unpair
 │   ├── PHASE2_SPEC.md         # Clipboard sync & chunked SHA-256 file transfers
@@ -19,13 +20,14 @@ ecosync/
 │   ├── project.yml            # XcodeGen source of truth (generates EcoSyncMac.xcodeproj)
 │   ├── Local.xcconfig.example # Copy to Local.xcconfig (gitignored) with your Team ID
 │   ├── EcoSyncMac/            # SwiftUI menu bar app + companion window
-│   └── EcoSyncMacTests/       # Unit & loopback TLS WebSocket tests (30 tests)
+│   └── EcoSyncMacTests/       # Unit & loopback TLS WebSocket tests (65 tests)
 ├── android/
 │   ├── app/src/main/          # Compose UI, ForegroundService, NotificationListener, NSD
-│   └── app/src/test/          # JVM unit tests (20 tests)
+│   └── app/src/test/          # JVM unit tests (47 tests)
 └── docs/
     ├── ANDROID_TARGET.md      # Android 17 / targetSdk 37 & permission notes
-    └── INSTALL.md             # Setup & sideload notes
+    ├── INSTALL.md             # Setup & sideload notes
+    └── RELEASE_AUDIT.md       # Friend and store release readiness review
 ```
 
 ---
@@ -33,7 +35,7 @@ ecosync/
 ## Implemented Features
 
 ### Phase 1 — Discovery, Pinned TLS Pairing & Persistent Connection
-- **QR Onboarding & Pinning:** Single-use 5-minute `pairToken` with rate-limited lockout (3 failures), SHA-256 leaf-certificate fingerprint pinning (`X509TrustManager` on Android, `SecIdentity` in macOS login keychain), and Keystore-backed 32-byte `deviceSecret` for passwordless reconnects.
+- **Nearby pairing & pinning:** Compare the Mac ID and enter a single-use 8-digit code (5-minute lifetime) with rate-limited lockout (3 failures), SHA-256 leaf-certificate fingerprint pinning (`X509TrustManager` on Android, `SecIdentity` in macOS login keychain), and Keystore-backed 32-byte `deviceSecret` for passwordless reconnects.
 - **Resilient Transport:** `NsdManager` `_ecosync._tcp` discovery by `deviceId`, Android `connectedDevice` Foreground Service with `WifiLock` & exponential backoff (`1s` → `30s`), 15s ping / 10s pong timeout, 35s server idle timeout, and `unpair` revocation on both sides.
 
 ### Phase 2 — Clipboard & File Sharing (Hardened)
@@ -46,7 +48,7 @@ ecosync/
 
 ### Phase 4 — Device Controls, Battery, Wallpaper & Apps Grid
 - **Sound & Brightness:** Control Phone media volume, Mute, and Ringer Mode (`Normal` / `Vibrate` / `Silent`) from Mac; control Mac volume (`CoreAudio`), Mute, and display brightness (`DisplayServices` via `com.apple.backlightd` sandbox exception) from Android.
-- **Battery & Wallpaper:** Displays Phone battery % + charging bolt in the Mac menu bar pill and companion card; displays Mac battery % + charging status in the Android notification bar. Syncs the phone's wallpaper via the Android system image picker (no `MANAGE_EXTERNAL_STORAGE`) to Mac's phone preview card.
+- **Battery & Wallpaper:** Displays Phone battery % + charging bolt in the Mac menu bar pill and companion card; displays Mac battery % + charging status in the Android notification bar. Automatically syncs a wallpaper-color preview, or the static wallpaper with optional All files access.
 - **Phone Apps Grid:** Syncs installed launcher apps (`apps_list` in 10-app batches) with search and remote `launch_app`.
 - **UI & Persistence:** Material 3 Dynamic Color UI on Android; split companion window, compact frosted-glass menu bar popover, and System Settings-style **Settings** panes on macOS; sync toggles and custom device names persist across disconnects and restarts.
 
@@ -70,3 +72,7 @@ cd android
 ./gradlew testDebugUnitTest assembleDebug
 ~/Library/Android/sdk/platform-tools/adb -s <SERIAL> install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+### GitHub checks
+
+Android and macOS have separate GitHub Actions workflows. Each runs when its app or the shared protocol changes. The workflows validate builds and tests. Friend-facing downloads are not configured until platform signing is ready. See [`docs/RELEASE_AUDIT.md`](docs/RELEASE_AUDIT.md) for the remaining store and distribution work.

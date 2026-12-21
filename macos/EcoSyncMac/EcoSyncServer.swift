@@ -425,6 +425,7 @@ final class EcoSyncServer: @unchecked Sendable {
         if config.enableBonjour {
             let txt = NWTXTRecord([
                 "deviceId": pairingStore.macDeviceId,
+                "fp": fingerprint,
                 "v": "\(EcoSyncProtocol.version)",
             ])
             let asciiName = Self.asciiBonjourName(

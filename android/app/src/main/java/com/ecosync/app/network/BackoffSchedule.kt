@@ -184,11 +184,18 @@ sealed class ErrorRecoveryAction {
 }
 
 object ErrorActionPolicy {
-    fun decide(code: String, fatal: Boolean, hasStoredSecret: Boolean): ErrorRecoveryAction {
+    fun decide(code: String, fatal: Boolean, hasStoredSecret: Boolean, message: String = ""): ErrorRecoveryAction {
+        // Older Macs use UNAUTHORIZED for out-of-order frames as well as revoked secrets.
+        if (code.equals("UNAUTHORIZED", ignoreCase = true) &&
+            message in setOf("Authenticate with hello first", "Not authenticated")
+        ) {
+            return if (hasStoredSecret) ErrorRecoveryAction.Reconnect(null, "hello_required")
+            else ErrorRecoveryAction.StopWithFatalMessage("Pairing interrupted. Check the code on your Mac.")
+        }
         return when (code.uppercase()) {
             "UNAUTHORIZED" -> ErrorRecoveryAction.ClearCredentialsAndStop
             "UNSUPPORTED_VERSION" -> ErrorRecoveryAction.StopWithFatalMessage(
-                "Protocol version mismatch. Update EcoSync on both devices.",
+                "Protocol version mismatch. Update Orbit on both devices.",
             )
             "SERVER_RESTART", "SUPERSEDED" -> ErrorRecoveryAction.Reconnect(
                 fastDelayMs = 300L,
@@ -196,7 +203,7 @@ object ErrorActionPolicy {
             )
             "INVALID_TOKEN", "PAIRING_LOCKED", "RATE_LIMITED", "PAIRING_CLOSED" -> {
                 if (!hasStoredSecret) {
-                    ErrorRecoveryAction.StopWithFatalMessage("Pairing failed ($code). Scan QR again.")
+                    ErrorRecoveryAction.StopWithFatalMessage("Pairing failed ($code). Check the code on your Mac.")
                 } else {
                     ErrorRecoveryAction.Reconnect(fastDelayMs = null, reason = code.lowercase())
                 }
@@ -268,6 +275,9 @@ class ConnectSingleFlightGuard {
 
     @Synchronized
     fun isInFlight(): Boolean = inFlight
+
+    @Synchronized
+    fun owns(attemptGeneration: Long): Boolean = inFlight && generation == attemptGeneration
 
     /**
      * Releases the in-flight slot only if [attemptGeneration] still owns the active generation.

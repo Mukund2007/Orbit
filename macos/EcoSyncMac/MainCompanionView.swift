@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum CompanionTab: String, CaseIterable {
+    case home
     case notifications
     case controls
     case settings
@@ -23,7 +24,8 @@ struct MainCompanionView: View {
     let openEventsWindow: () -> Void
 
     @State private var showSidebar: Bool = true
-    @State private var selectedTab: CompanionTab = .notifications
+    @State private var previewWallpaper = false
+    @State private var selectedTab: CompanionTab = .home
     @State private var selectedSettingsSection: SettingsSection = .myMac
     @State private var macNameDraft: String = ""
     @State private var portDraft: String = ""
@@ -40,16 +42,16 @@ struct MainCompanionView: View {
             if showSidebar {
                 sidebarView
                     .frame(width: 272)
-                    .background(Color(red: 0.145, green: 0.145, blue: 0.16))
+                    .background(SyncPalette.panel)
                     .transition(.move(edge: .leading).combined(with: .opacity))
             }
 
             mainWorkspaceView
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(red: 0.114, green: 0.114, blue: 0.125))
+                .background(SyncPalette.ink)
         }
         .preferredColorScheme(.dark)
-        .frame(minWidth: 760, minHeight: 540)
+        .frame(minWidth: 840, minHeight: 580)
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showSidebar)
     }
 
@@ -57,8 +59,10 @@ struct MainCompanionView: View {
 
     private var sidebarView: some View {
         VStack(spacing: 12) {
-            // Top controls row (leaves room for macOS traffic lights)
-            HStack {
+            HStack(spacing: 6) {
+                Spacer()
+                Image(systemName: "waveform.path").foregroundStyle(SyncPalette.mint)
+                Text("Orbit").font(.system(size: 15, weight: .bold, design: .rounded))
                 Spacer()
                 Button {
                     showSidebar.toggle()
@@ -72,7 +76,7 @@ struct MainCompanionView: View {
                 .buttonStyle(.plain)
                 .help("Hide Sidebar")
             }
-            .padding(.top, 10)
+            .padding(.top, 24)
             .padding(.horizontal, 14)
 
             if isEditingPhoneName {
@@ -92,7 +96,7 @@ struct MainCompanionView: View {
                     .controlSize(.small)
                 }
                 .padding(.horizontal, 18)
-            } else {
+            } else if selectedTab != .home {
                 HStack(spacing: 6) {
                     Text(appState.displayPhoneName)
                         .font(.system(size: 15, weight: .semibold))
@@ -119,46 +123,19 @@ struct MainCompanionView: View {
 
     private var phonePreviewCard: some View {
         ZStack {
-            if let wallpaper = appState.phoneWallpaperImage {
-                Image(nsImage: wallpaper)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-                    .overlay(
-                        LinearGradient(
-                            colors: [Color.black.opacity(0.28), Color.clear, Color.black.opacity(0.34)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-            } else {
-                // Scenic alpine-inspired fallback wallpaper until phone syncs its real wallpaper
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.23, green: 0.30, blue: 0.36),
-                        Color(red: 0.18, green: 0.27, blue: 0.25),
-                        Color(red: 0.28, green: 0.38, blue: 0.16),
-                        Color(red: 0.10, green: 0.19, blue: 0.09),
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-
-                GeometryReader { geo in
-                    Path { p in
-                        let w = geo.size.width
-                        let h = geo.size.height
-                        p.move(to: CGPoint(x: 0, y: h * 0.44))
-                        p.addLine(to: CGPoint(x: w * 0.28, y: h * 0.24))
-                        p.addLine(to: CGPoint(x: w * 0.56, y: h * 0.38))
-                        p.addLine(to: CGPoint(x: w * 0.84, y: h * 0.18))
-                        p.addLine(to: CGPoint(x: w, y: h * 0.30))
-                        p.addLine(to: CGPoint(x: w, y: h))
-                        p.addLine(to: CGPoint(x: 0, y: h))
-                        p.closeSubpath()
-                    }
-                    .fill(Color.black.opacity(0.24))
+            if appState.syncPhoneWallpaper, let wallpaper = appState.phoneWallpaperImage {
+                GeometryReader { bounds in
+                    Image(nsImage: wallpaper)
+                        .resizable().scaledToFill()
+                        .frame(width: bounds.size.width, height: bounds.size.height)
+                        .clipped()
+                        .overlay(LinearGradient(colors: [.black.opacity(0.30), .clear, .clear, .black.opacity(0.40)],
+                                                startPoint: .top, endPoint: .bottom))
                 }
+            } else {
+                LinearGradient(colors: [Color(red: 0.06, green: 0.11, blue: 0.21),
+                                        Color(red: 0.08, green: 0.30, blue: 0.39), .indigo.opacity(0.6)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
             }
 
             VStack(spacing: 0) {
@@ -166,31 +143,11 @@ struct MainCompanionView: View {
                 Button {
                     showConnectionPopover.toggle()
                 } label: {
-                    let transferIcon: String = {
-                        if let progress = appState.transferProgress {
-                            return progress.isOutbound ? "arrow.up.doc.fill" : "arrow.down.doc.fill"
-                        }
-                        if appState.recentTransferBanner != nil {
-                            return "checkmark.circle.fill"
-                        }
-                        return "tray.and.arrow.down"
-                    }()
-                    let transferTint: Color = {
-                        if let progress = appState.transferProgress {
-                            return progress.isOutbound ? .blue : .green
-                        }
-                        if appState.recentTransferBanner != nil {
-                            return .green
-                        }
-                        return .white.opacity(0.9)
-                    }()
-                    HStack(spacing: 10) {
-                        Image(systemName: appState.isConnected ? "wifi" : "wifi.slash")
+                    HStack(spacing: 7) {
+                        Circle().fill(appState.isConnected ? Color.mint : Color.orange).frame(width: 7, height: 7)
+                        Text(appState.isConnected ? "Connected" : "Offline")
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(appState.isConnected ? .white : .white.opacity(0.5))
-                        Image(systemName: transferIcon)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(transferTint)
+                        Image(systemName: "chevron.down").font(.caption2)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 7)
@@ -299,18 +256,42 @@ struct MainCompanionView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.green.opacity(0.45), lineWidth: 1))
                         .transition(.asymmetric(insertion: .scale(scale: 0.85).combined(with: .opacity), removal: .opacity))
-                    } else {
-                        TimelineView(.periodic(from: .now, by: 15.0)) { context in
-                            let comps = Calendar.current.dateComponents([.hour, .minute], from: context.date)
-                            let hh = String(format: "%02d", comps.hour ?? 0)
-                            let mm = String(format: "%02d", comps.minute ?? 0)
-                            VStack(spacing: -14) {
-                                Text(hh)
-                                Text(mm)
+                    } else if !appState.isConnected && selectedTab == .home {
+                        Image(systemName: "iphone.radiowaves.left.and.right")
+                            .font(.system(size: 44, weight: .thin))
+                            .foregroundStyle(SyncPalette.mint)
+                    } else if !appState.isConnected {
+                        VStack(spacing: 12) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.system(size: 30, weight: .medium))
+                                .foregroundStyle(.cyan)
+                                .padding(12).background(.white.opacity(0.1), in: Circle())
+                            if let phone = appState.pairedDeviceName {
+                                Text(phone).font(.headline).lineLimit(1)
+                                Text("Waiting for your phone").font(.caption).foregroundStyle(.white.opacity(0.8))
+                                Button("Nearby phones") { showConnectionPopover = true }.buttonStyle(.bordered)
+                            } else {
+                                Text("Connect your phone").font(.headline)
+                                Button("Show code", action: openPairWindow)
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(!appState.isListenerReady)
                             }
-                            .font(.system(size: 62, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.32))
-                            .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(12)
+                    } else {
+                        if appState.syncPhoneWallpaper && appState.wallpaperSource == "system" {
+                            Button { previewWallpaper = true } label: {
+                                Color.clear.frame(maxWidth: .infinity, minHeight: 120).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("View full wallpaper")
+                            .accessibilityLabel("View full wallpaper")
+                        } else {
+                            Text(Date.now, style: .time)
+                                .font(.system(size: 33, weight: .medium, design: .rounded))
+                                .foregroundStyle(.white)
+                                .shadow(radius: 4)
                         }
                     }
                 }
@@ -319,7 +300,35 @@ struct MainCompanionView: View {
 
                 Spacer()
 
-                // 4 Quick Action Glass Circles
+                if selectedTab != .home {
+                    sidebarActions
+                }
+
+                // Bottom Battery & Sound Pill
+                if appState.isConnected {
+                    phoneStatus
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.24), radius: 12, y: 5)
+        .sheet(isPresented: $previewWallpaper) {
+            if let image = appState.phoneWallpaperImage {
+                VStack(spacing: 12) {
+                    Image(nsImage: image).resizable().scaledToFit()
+                        .frame(maxWidth: 360, maxHeight: 580)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                    Button("Done") { previewWallpaper = false }.keyboardShortcut(.cancelAction)
+                }
+                .padding(16)
+            }
+        }
+    }
+    private var sidebarActions: some View {
                 HStack(spacing: 10) {
                     glassIconButton(
                         icon: "square.and.arrow.up",
@@ -361,7 +370,9 @@ struct MainCompanionView: View {
                 }
                 .padding(.bottom, 10)
 
-                // Bottom Battery & Sound Pill
+    }
+
+    private var phoneStatus: some View {
                 HStack(spacing: 10) {
                     HStack(spacing: 5) {
                         Image(systemName: appState.phoneIsCharging ? "battery.100percent.bolt" : "battery.75percent")
@@ -395,14 +406,6 @@ struct MainCompanionView: View {
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75))
                 .padding(.bottom, 12)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 28, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
     }
 
     private var soundPopoverView: some View {
@@ -452,76 +455,67 @@ struct MainCompanionView: View {
         .frame(width: 260)
     }
 
+    private var nearbyPhoneList: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Label("Nearby phones", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("Rescan") { appState.scanNearbyPhones() }
+                    .controlSize(.small)
+            }
+            if let message = appState.nearbyError ?? appState.nearbyMessage {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            } else if appState.nearbyPhones.isEmpty {
+                Text("Open Orbit on Android and turn on “Visible to nearby Macs”.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !appState.nearbyPhones.isEmpty {
+                ScrollView {
+                    VStack(spacing: 6) {
+                        ForEach(appState.nearbyPhones.keys.sorted(), id: \.self) { name in
+                            HStack {
+                                Image(systemName: "iphone")
+                                Text(name).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                if appState.isConnected && appState.connectedNearbyName == name {
+                                    Text("Connected").foregroundStyle(.green)
+                                } else {
+                                    if !appState.isConnected && appState.pairedDeviceName != nil {
+                                        Button("Reconnect") { appState.requestReconnect(name) }
+                                            .help("Ask this phone to retry its saved Mac")
+                                    }
+                                    Button("Show code") {
+                                        showConnectionPopover = false
+                                        openPairWindow()
+                                    }
+                                    .disabled(!appState.isListenerReady)
+                                }
+                            }
+                            .font(.caption)
+                            .controlSize(.small)
+                            .frame(height: 26)
+                        }
+                    }
+                }
+                .frame(height: CGFloat(min(4, appState.nearbyPhones.count)) * 32)
+            }
+        }
+    }
+
     private var connectionPopoverView: some View {
-        let hostIP = appState.pairingHost ?? QRCodeGenerator.primaryWiFiIPv4() ?? "127.0.0.1"
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Device", systemImage: "iphone")
-                    .font(.subheadline)
-                Spacer()
-                Text(appState.displayPhoneName)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack {
-                Label("IP Address", systemImage: "wifi")
-                    .font(.subheadline)
-                Spacer()
-                Text("\(hostIP):\(String(appState.boundPort))")
-                    .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.accentColor, in: Capsule())
-            }
-
-            HStack {
-                Label("Clipboard Sync", systemImage: "doc.on.clipboard")
-                    .font(.subheadline)
-                Spacer()
-                Toggle("", isOn: $appState.autoSyncClipboard)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            }
-
-            HStack {
-                Label("Notifications", systemImage: "bell")
-                    .font(.subheadline)
-                Spacer()
-                Toggle("", isOn: $appState.mirrorNotifications)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-            }
-
-            Divider()
-
-            HStack(spacing: 10) {
-                Button {
+        VStack(alignment: .leading, spacing: 14) {
+            Label(appState.displayPhoneName, systemImage: "iphone").font(.headline)
+            nearbyPhoneList
+            if appState.pairedDeviceName == nil && appState.nearbyPhones.isEmpty {
+                Button("Show pairing code") {
                     showConnectionPopover = false
                     openPairWindow()
-                } label: {
-                    Label("Pair Device", systemImage: "qrcode")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(!appState.isListenerReady)
-
-                if appState.pairedDeviceName != nil || appState.isConnected {
-                    Button {
-                        showConnectionPopover = false
-                        appState.unpair()
-                    } label: {
-                        Label("Unpair", systemImage: "iphone.slash")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.blue)
-                }
+                }.disabled(!appState.isListenerReady)
             }
         }
         .padding(14)
-        .frame(width: 290)
+        .frame(width: 340)
     }
 
     private func glassIconButton(
@@ -572,20 +566,22 @@ struct MainCompanionView: View {
                 }
 
                 HStack(spacing: 4) {
+                    topTabButton(.home, icon: "house.fill", badge: false)
                     topTabButton(.notifications, icon: "bell.fill", badge: !appState.mirroredNotifications.isEmpty)
                     topTabButton(.controls, icon: "square.grid.2x2", badge: false)
                     topTabButton(.settings, icon: "gearshape", badge: false)
                 }
                 .padding(4)
-                .background(Color.white.opacity(0.07), in: Capsule())
+                .background(Color.white.opacity(0.04), in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75))
             }
-            .padding(.top, 10)
+            .padding(.top, 20)
             .padding(.bottom, 12)
 
             // Tab Content
             Group {
                 switch selectedTab {
+                case .home: overview
                 case .notifications:
                     notificationsTabView
                 case .controls:
@@ -600,24 +596,167 @@ struct MainCompanionView: View {
 
     private func topTabButton(_ tab: CompanionTab, icon: String, badge: Bool) -> some View {
         let isSelected = selectedTab == tab
+        let title = tab == .controls ? "Apps" : tab.rawValue.capitalized
         return Button {
-            selectedTab = tab
+            withAnimation(.easeInOut(duration: 0.18)) { selectedTab = tab }
         } label: {
-            ZStack(alignment: .topTrailing) {
+            HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(isSelected ? .white : .white.opacity(0.55))
-                    .frame(width: 34, height: 28)
-                    .background(isSelected ? Color.white.opacity(0.14) : Color.clear, in: Capsule())
-                if badge {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 6, height: 6)
-                        .offset(x: -5, y: 4)
-                }
+                Text(title)
+                if badge { Circle().fill(SyncPalette.mint).frame(width: 5, height: 5) }
             }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(isSelected ? SyncPalette.mint : .white.opacity(0.68))
+            .padding(.horizontal, 12).frame(height: 32)
+            .background(isSelected ? SyncPalette.mint.opacity(0.11) : Color.clear, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var overview: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ZStack(alignment: .leading) {
+                    SyncWave()
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label(appState.isConnected ? "LOCAL CONNECTION" : "DEVICE SETUP",
+                              systemImage: appState.isConnected ? "wifi" : "link")
+                            .font(.system(size: 10, weight: .bold)).tracking(1.5).foregroundStyle(SyncPalette.mint)
+                        Text(appState.isConnected ? appState.displayPhoneName :
+                            (appState.pairedDeviceName == nil ? "Connect your phone" : "Waiting for your phone"))
+                            .font(.system(size: 26, weight: .semibold, design: .rounded))
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                        if appState.isConnected {
+                            HStack(spacing: 10) {
+                                Button { appState.pickAndSendFile() } label: {
+                                Label("Send file", systemImage: "arrow.up.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .padding(.horizontal, 16).padding(.vertical, 9)
+                                    .foregroundStyle(SyncPalette.ink)
+                                    .background(SyncPalette.mint, in: Capsule())
+                            }
+                                .buttonStyle(.plain)
+                                Button {
+                                    if let url = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+                                        NSWorkspace.shared.open(url)
+                                    }
+                                } label: {
+                                    Label("Downloads", systemImage: "folder")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .padding(.horizontal, 15).padding(.vertical, 9)
+                                        .background(.white.opacity(0.09), in: Capsule())
+                                }.buttonStyle(.plain)
+                            }
+                        } else if appState.pairedDeviceName == nil {
+                            Button("Show pairing code", action: openPairWindow)
+                                .buttonStyle(.borderedProminent).disabled(!appState.isListenerReady)
+                        } else {
+                            Text("Keep both devices on the same Wi-Fi or hotspot.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(22)
+                }
+                .frame(maxWidth: .infinity, minHeight: 166, alignment: .leading)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.10)))
+
+                if let call = appState.activeCall { callCard(call) }
+                if appState.isConnected && !appState.phoneApps.isEmpty {
+                    HStack(spacing: 12) {
+                        ForEach(appState.phoneApps.prefix(5)) { app in
+                            Button { appState.launchPhoneApp(app.packageName) } label: {
+                                if let icon = app.icon {
+                                    Image(nsImage: icon).resizable().scaledToFit().frame(width: 32, height: 32)
+                                } else {
+                                    Image(systemName: "app").frame(width: 32, height: 32)
+                                }
+                            }
+                            .buttonStyle(.plain).help("Open \(app.appName) on phone")
+                            .accessibilityLabel(app.appName)
+                        }
+                        Spacer()
+                        Button { selectedTab = .controls } label: {
+                            Label("All apps", systemImage: "square.grid.2x2").font(.callout.weight(.medium))
+                        }.buttonStyle(.plain).foregroundStyle(SyncPalette.mint)
+                    }
+                    .padding(.horizontal, 6)
+                }
+                if appState.isConnected {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack {
+                                Text("Phone sound").font(.headline)
+                                Spacer()
+                                Text(appState.phoneMuted ? "Muted" : "\(Int((appState.phoneVolume * 100).rounded()))%")
+                                    .monospacedDigit().foregroundStyle(.secondary)
+                            }
+                            HStack {
+                                Button { appState.setPhoneMuted(!appState.phoneMuted) } label: {
+                                    Image(systemName: appState.phoneMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                        .frame(width: 22)
+                                }.buttonStyle(.plain).help(appState.phoneMuted ? "Unmute phone" : "Mute phone")
+                                Slider(value: Binding(get: { appState.phoneVolume }, set: appState.setPhoneVolume))
+                                    .accessibilityLabel("Phone volume").tint(SyncPalette.mint)
+                            }
+                            Picker("Ringer", selection: Binding(get: { appState.phoneRingerMode }, set: appState.setPhoneRingerMode)) {
+                                Text("Ring").tag("normal")
+                                Text("Vibrate").tag("vibrate")
+                                Text("Silent").tag("silent")
+                            }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                        }
+                        .dashboardPanel()
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Sync").font(.headline)
+                            HStack {
+                                Label("Clipboard", systemImage: "doc.on.clipboard")
+                                Spacer()
+                                Toggle("Clipboard", isOn: $appState.autoSyncClipboard).labelsHidden()
+                            }
+                            HStack {
+                                Label("Notifications", systemImage: "bell")
+                                Spacer()
+                                Toggle("Notifications", isOn: $appState.mirrorNotifications).labelsHidden()
+                            }
+                        }
+                        .toggleStyle(.switch).controlSize(.small).tint(SyncPalette.mint)
+                        .dashboardPanel()
+                    }
+                    if let error = appState.phoneControlError {
+                        Text(error).font(.caption).foregroundStyle(.orange)
+                    }
+                } else {
+                    nearbyPhoneList.dashboardPanel()
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("Notifications").font(.headline)
+                        Spacer()
+                        Button("View all") { selectedTab = .notifications }
+                            .buttonStyle(.plain).foregroundStyle(SyncPalette.mint)
+                    }
+                    if appState.mirroredNotifications.isEmpty {
+                        HStack(spacing: 12) {
+                            Image(systemName: appState.mirrorNotifications ? "bell.badge" : "bell.slash")
+                                .font(.title3).foregroundStyle(.secondary)
+                            Text(appState.mirrorNotifications ? "No new notifications" : "Notification sync is off")
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        .padding(16).background(.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 16))
+                    } else {
+                        ForEach(appState.mirroredNotifications.prefix(3)) { notif in
+                            CompanionNotificationRow(notif: notif,
+                                onReply: { appState.sendQuickReply(notifId: notif.notifId, text: $0) },
+                                onDismiss: { appState.dismissNotification(notifId: notif.notifId) })
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 24)
+        }
     }
 
     // MARK: - Notifications Tab
@@ -630,7 +769,7 @@ struct MainCompanionView: View {
                     Image(systemName: "bell.fill")
                         .font(.system(size: 56))
                         .foregroundStyle(Color.white.opacity(0.18))
-                    Text("You're all caught up!")
+                    Text(appState.mirrorNotifications ? "No new notifications" : "Notification sync is off")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.white.opacity(0.82))
                     Spacer()
@@ -786,6 +925,9 @@ struct MainCompanionView: View {
                 }
             } else {
                 ScrollView {
+                    if filteredPhoneApps.isEmpty {
+                        Text("No matching apps").foregroundStyle(.secondary).padding(.top, 32)
+                    }
                     LazyVGrid(
                         columns: [GridItem(.adaptive(minimum: 84, maximum: 96), spacing: 12)],
                         spacing: 12
@@ -829,6 +971,7 @@ struct MainCompanionView: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .disabled(!appState.isConnected)
                             .help("Open \(app.appName) on phone")
                         }
                     }
@@ -868,7 +1011,7 @@ struct MainCompanionView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
-                    TextField("Search Apps", text: $appSearchQuery)
+                    TextField("Search phone apps", text: $appSearchQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 13))
                     if !appSearchQuery.isEmpty {
@@ -884,7 +1027,7 @@ struct MainCompanionView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .frame(width: 240)
+                .frame(width: 270)
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
                 .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
@@ -940,7 +1083,7 @@ struct MainCompanionView: View {
                 Divider()
                     .padding(.vertical, 4)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("About EcoSync")
+                    Text("About Orbit")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     Text("v\(BuildInfo.version) (\(BuildInfo.gitSha))")
@@ -1116,6 +1259,8 @@ struct MainCompanionView: View {
                 .controlSize(.regular)
             }
 
+            nearbyPhoneList.padding(12)
+
             Label("Nearby", systemImage: "dot.radiowaves.left.and.right")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -1176,7 +1321,7 @@ struct MainCompanionView: View {
                 Button {
                     openPairWindow()
                 } label: {
-                    Label("New device?", systemImage: "qrcode")
+                    Label("Show pairing code", systemImage: "number.square")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -1225,8 +1370,8 @@ struct MainCompanionView: View {
                     HStack {
                         Label("Paired device", systemImage: "link")
                         Spacer()
-                        Button("Unpair Device", role: .destructive) {
-                            appState.unpair()
+                        Button("Forget phone…", role: .destructive) {
+                            appState.confirmForgetPhone()
                         }
                         .buttonStyle(.bordered)
                         .tint(.red)
@@ -1277,7 +1422,14 @@ struct MainCompanionView: View {
                 }
                 Divider()
                 HStack {
-                    Label("Show phone wallpaper", systemImage: "photo")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Label("Phone wallpaper", systemImage: "photo")
+                        if appState.syncPhoneWallpaper {
+                            Text(appState.wallpaperSource == "system" ? "Home screen image synced" :
+                                appState.wallpaperSource == "colors" ? "Using colors. Check wallpaper access on Android." : "Waiting for phone")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     Spacer()
                     Toggle("", isOn: $appState.syncPhoneWallpaper)
                         .toggleStyle(.switch)
@@ -1729,5 +1881,44 @@ private struct CompanionHistoryRow: View {
         .padding(12)
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+    }
+}
+
+enum SyncPalette {
+    static let ink = Color(red: 0.041, green: 0.062, blue: 0.092)
+    static let panel = Color(red: 0.076, green: 0.101, blue: 0.143)
+    static let mint = Color(red: 0.43, green: 0.94, blue: 0.84)
+}
+
+private extension View {
+    func dashboardPanel() -> some View {
+        self.frame(maxWidth: .infinity, minHeight: 98, alignment: .topLeading)
+            .padding(16)
+            .background(SyncPalette.panel, in: RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.07)))
+    }
+}
+
+struct SyncWave: View {
+    var body: some View {
+        Canvas { context, size in
+            let w = size.width, h = size.height
+            let tint = Gradient(colors: [.clear, .cyan.opacity(0.35), SyncPalette.mint, .indigo])
+            for i in 0..<33 {
+                let t = CGFloat(i) / 32
+                var wave = Path()
+                wave.move(to: .init(x: w * 0.2, y: h * (0.52 + t * 0.8)))
+                wave.addCurve(to: .init(x: w * 1.08, y: h * (0.9 - 1.25 * t)),
+                    control1: .init(x: w * 0.61, y: h * (1.85 - 1.42 * t)),
+                    control2: .init(x: w * 0.67, y: h * (-0.86 + 2.1 * t)))
+                context.stroke(wave, with: .linearGradient(tint, startPoint: .init(x: w * 0.33, y: 0),
+                    endPoint: .init(x: w, y: 0)), lineWidth: 0.85)
+            }
+        }
+        .background(LinearGradient(colors: [Color(red: 0.068, green: 0.16, blue: 0.2),
+                                           Color(red: 0.055, green: 0.11, blue: 0.2),
+                                           Color(red: 0.12, green: 0.14, blue: 0.31)],
+                                   startPoint: .leading, endPoint: .trailing))
+        .accessibilityHidden(true)
     }
 }

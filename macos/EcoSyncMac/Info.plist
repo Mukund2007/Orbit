@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>EcoSync</string>
+	<string>Orbit</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -19,7 +19,7 @@
 	<key>CFBundleShortVersionString</key>
 	<string>0.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSBonjourServices</key>
@@ -27,6 +27,6 @@
 		<string>_ecosync._tcp</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>EcoSync uses your local Wi-Fi network to discover and securely connect to your paired Android device.</string>
+	<string>Orbit uses your local Wi-Fi network to discover and securely connect to your paired Android device.</string>
 </dict>
 </plist>

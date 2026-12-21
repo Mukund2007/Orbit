@@ -6,6 +6,19 @@ import CoreImage
 import SwiftUI
 @testable import EcoSyncMac
 
+private final class ContinuationResumeGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+
+    func shouldResume() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !resumed else { return false }
+        resumed = true
+        return true
+    }
+}
+
 private final class InMemoryCredentialStorage: CredentialStorage, @unchecked Sendable {
     private let lock = NSLock()
     private var map: [String: Data] = [:]
@@ -24,6 +37,78 @@ private final class InMemoryCredentialStorage: CredentialStorage, @unchecked Sen
 }
 
 final class EcoSyncServerTests: XCTestCase {
+    @MainActor
+    func testCompanionDashboardLayout() throws {
+        let state = AppState()
+        state.phoneWallpaperImage = nil
+        state.connectedDeviceName = "Galaxy S23"
+        state.phoneBatteryPercent = 78
+        state.phoneVolume = 0.42
+        for width in [840, 954] {
+            state.isConnected = width == 954
+            let height: CGFloat = state.isConnected ? 644 : 580
+            let view = MainCompanionView(appState: state, openPairWindow: {}, openEventsWindow: {})
+                .frame(width: CGFloat(width), height: height)
+                .environment(\.colorScheme, .dark)
+            let host = NSHostingView(rootView: view)
+            host.appearance = NSAppearance(named: .darkAqua)
+            host.frame = NSRect(x: 0, y: 0, width: CGFloat(width), height: height)
+            host.layoutSubtreeIfNeeded()
+            let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+            XCTAssertGreaterThan(data.count, 10000)
+            let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+            attachment.name = "Dashboard-\(width).png"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
+    func testWallpaperChecksBytesBeforeDisplayingAndAcceptsLegacySource() throws {
+        let bytes = Data("wallpaper preview".utf8)
+        let hash = ClipboardMonitor.sha256Hex(bytes)
+        let payload = WallpaperSyncPayload(imageBase64: bytes.base64EncodedString(), sha256: hash, source: "system")
+        let decoded = try JSONDecoder().decode(WallpaperSyncPayload.self, from: JSONEncoder().encode(payload))
+        XCTAssertEqual(decoded.source, "system")
+        XCTAssertEqual(decoded.verifiedImageData, bytes)
+        let legacy = WallpaperSyncPayload(imageBase64: bytes.base64EncodedString(), sha256: hash)
+        XCTAssertEqual(legacy.verifiedImageData, bytes)
+        XCTAssertNil(WallpaperSyncPayload(imageBase64: "YQ==", sha256: hash).verifiedImageData)
+    }
+
+    func testOneTimeCodePairing() async throws {
+        let store = makeStore()
+        let server = try makeServer(store: store)
+        defer { server.stop() }
+        let code = store.openPairingWindow(numeric: true)
+        XCTAssertEqual(code.count, 8)
+        XCTAssertTrue(code.allSatisfy { $0.isNumber })
+        let client = try await LoopbackClient.connect(port: server.boundPort, expectedFingerprint: certBundle.fingerprint)
+        try await client.send(Envelope(type: .hello, payload: HelloPayload(
+            deviceId: "test", deviceName: "Phone", platform: "android", appVersion: "1",
+            pairToken: code, deviceSecret: nil)))
+        let reply: Envelope<PairOkPayload> = try await client.receive(Envelope<PairOkPayload>.self)
+        XCTAssertNotNil(reply.payload.deviceSecret)
+        XCTAssertFalse(store.isPairingWindowOpen)
+        client.close()
+    }
+
+    func testPhoneDiscoveryFiltersOtherServicesAndDuplicates() {
+        let phone = NWEndpoint.service(name: "Phone - abc123", type: "_ecosync._tcp.", domain: "local.", interface: nil)
+        let mac = NWEndpoint.service(name: "Other", type: "_other._tcp", domain: "local.", interface: nil)
+        XCTAssertEqual(AppState.phoneEndpoints([phone, mac, phone]), ["Phone - abc123": phone])
+        XCTAssertTrue(AppState.phoneEndpoints([]).isEmpty)
+    }
+
+    func testNearbyNameIsOptionalInDeviceState() throws {
+        let decoder = JSONDecoder()
+        let hidden = Data(#"{"volume":0.5,"muted":false}"#.utf8)
+        let visible = Data(#"{"volume":0.5,"muted":false,"nearbyName":"Phone - abc123"}"#.utf8)
+        XCTAssertNil(try decoder.decode(DeviceStatePayload.self, from: hidden).nearbyName)
+        XCTAssertEqual(try decoder.decode(DeviceStatePayload.self, from: visible).nearbyName, "Phone - abc123")
+    }
+
     private var certBundle: CertManager.IdentityBundle!
     private var defaultsSuiteName: String!
     private var testDefaults: UserDefaults!
@@ -2543,20 +2628,17 @@ private final class LoopbackClient {
         let conn = NWConnection(to: .url(url), using: params)
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            var resumed = false
+            let resumeGate = ContinuationResumeGate()
             conn.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    guard !resumed else { return }
-                    resumed = true
+                    guard resumeGate.shouldResume() else { return }
                     cont.resume()
                 case .failed(let err):
-                    guard !resumed else { return }
-                    resumed = true
+                    guard resumeGate.shouldResume() else { return }
                     cont.resume(throwing: err)
                 case .waiting(let err):
-                    guard !resumed else { return }
-                    resumed = true
+                    guard resumeGate.shouldResume() else { return }
                     conn.cancel()
                     cont.resume(throwing: err)
                 default:

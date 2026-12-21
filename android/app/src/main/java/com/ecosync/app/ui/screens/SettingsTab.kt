@@ -233,10 +233,11 @@ private fun SettingsMainView(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(top = 6.dp, bottom = 112.dp),
+            .padding(top = 6.dp, bottom = 132.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Top Segmented Hub Stack (Permissions + Notification Apps + Diagnostics)
+        Text("Settings", style = MaterialTheme.typography.headlineSmall,
+            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             GlassNavRow(
                 icon = if (allGranted) Icons.Rounded.Check else Icons.Rounded.Warning,
@@ -258,7 +259,7 @@ private fun SettingsMainView(
                 icon = EcoSyncIcons.Terminal,
                 iconTint = MaterialTheme.colorScheme.primary,
                 title = "Diagnostics",
-                subtitle = "$eventCount events · v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})",
+                subtitle = "$eventCount events",
                 shape = segmentedGlassShape(2, 3),
                 onClick = onOpenDiagnostics,
             )
@@ -367,14 +368,28 @@ private fun SettingsMainView(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FilledTonalButton(
-                                onClick = onReconnect,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Reconnect")
+                            if (snapshot.phase == ConnectionPhase.CONNECTED) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 14.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null,
+                                        tint = EcoSyncColors.ConnectedGreen, modifier = Modifier.size(17.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Connected", color = EcoSyncColors.ConnectedGreen,
+                                        style = MaterialTheme.typography.labelLarge)
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = onReconnect,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Reconnect")
+                                }
                             }
                             FilledTonalButton(
                                 onClick = onUnpair,
@@ -387,12 +402,41 @@ private fun SettingsMainView(
                             ) {
                                 Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Unpair")
+                                Text("Forget Mac")
                             }
                         }
                     }
                 }
             }
+        }
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            var fullAccess by remember { mutableStateOf(android.os.Environment.isExternalStorageManager()) }
+            DisposableEffect(owner) {
+                val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        fullAccess = android.os.Environment.isExternalStorageManager()
+                    }
+                }
+                owner.lifecycle.addObserver(observer)
+                onDispose { owner.lifecycle.removeObserver(observer) }
+            }
+            GlassNavRow(
+                icon = EcoSyncIcons.Wallpaper,
+                iconTint = MaterialTheme.colorScheme.primary,
+                title = if (fullAccess) "Phone wallpaper" else "Wallpaper colors",
+                subtitle = if (fullAccess) "Use the home screen image on your Mac"
+                    else "Allow all files access to show your home screen image",
+                shape = RoundedCornerShape(22.dp),
+                onClick = {
+                    val intent = android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        android.net.Uri.parse("package:${context.packageName}"),
+                    )
+                    runCatching { context.startActivity(intent) }
+                },
+            )
         }
 
         // Settings Toggles Section
@@ -406,8 +450,8 @@ private fun SettingsMainView(
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             GlassToggleItem(
                 icon = EcoSyncIcons.RefreshLink,
-                title = "Auto re-connect",
-                subtitle = "Attempted when disconnected unexpectedly",
+                title = "Auto-reconnect",
+                subtitle = "Find your saved Mac on Wi-Fi or hotspot",
                 checked = snapshot.autoReconnectEnabled,
                 shape = segmentedGlassShape(0, 3),
                 onCheckedChange = onToggleAutoReconnect,
@@ -443,7 +487,7 @@ private fun SettingsMainView(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "EcoSync v${BuildConfig.VERSION_NAME}",
+                    "Orbit v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.headlineSmall,
                     textAlign = TextAlign.Center,
                 )
@@ -617,7 +661,7 @@ private fun PermissionsHubView(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(top = 6.dp, bottom = 112.dp),
+            .padding(top = 6.dp, bottom = 132.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         SubPageBackHeader(title = "Permissions", onBack = onBack)
@@ -655,7 +699,7 @@ private fun PermissionsHubView(
                 title = "Phone & Call Detection",
                 subtitle = when {
                     hasCallReady -> "Call state, Answer/End & contact names enabled"
-                    !hasPhoneStatePerm -> "Recommended: lets EcoSync read RINGING vs OFFHOOK state"
+                    !hasPhoneStatePerm -> "Recommended: lets Orbit read RINGING vs OFFHOOK state"
                     else -> "Allow Answer Phone Calls & Contacts for full controls"
                 },
                 granted = hasCallReady,
@@ -773,10 +817,10 @@ private fun DiagnosticsView(onBack: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilledTonalButton(
                     onClick = {
-                        val header = "EcoSync Android ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})"
+                        val header = "Orbit Android ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})"
                         val logText = header + "\n" + events.joinToString("\n") { it.formatLine() }
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("EcoSync Diagnostics", logText))
+                        cm.setPrimaryClip(ClipData.newPlainText("Orbit Diagnostics", logText))
                         Toast.makeText(context, "Diagnostics copied", Toast.LENGTH_SHORT).show()
                     },
                     enabled = events.isNotEmpty(),

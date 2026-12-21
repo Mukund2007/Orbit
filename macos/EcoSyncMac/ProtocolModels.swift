@@ -215,6 +215,7 @@ struct CallActionResultPayload: Codable, Equatable {
 // MARK: - Phase 4 Payloads (Sound & Brightness Controls)
 
 struct DeviceStatePayload: Codable, Equatable {
+    var nearbyName: String?
     let volume: Double
     let muted: Bool
     let brightness: Double?
@@ -262,6 +263,13 @@ struct DeviceControlResultPayload: Codable, Equatable {
 struct WallpaperSyncPayload: Codable, Equatable {
     let imageBase64: String
     let sha256: String
+    var source: String? = nil
+
+    var verifiedImageData: Data? {
+        guard let bytes = Data(base64Encoded: imageBase64), !bytes.isEmpty,
+              ClipboardMonitor.sha256Hex(bytes) == sha256.lowercased() else { return nil }
+        return bytes
+    }
 }
 
 struct PhoneAppInfoPayload: Codable, Equatable, Identifiable {

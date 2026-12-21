@@ -355,7 +355,7 @@ class EcoSyncNotificationListener : NotificationListenerService() {
 
         if (steps.isEmpty()) {
             val msg = if (!hasAnswerPerm) {
-                "Grant 'Answer phone calls' permission in EcoSync on your phone"
+                "Grant 'Answer phone calls' permission in Orbit on your phone"
             } else {
                 "No controllable call action available for $action"
             }

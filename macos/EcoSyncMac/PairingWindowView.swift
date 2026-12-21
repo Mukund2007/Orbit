@@ -4,58 +4,46 @@ struct PairingWindowView: View {
     @Bindable var appState: AppState
     @Environment(\.dismiss) private var dismiss
 
-    private var formattedCountdown: String {
-        let mins = appState.pairingSecondsRemaining / 60
-        let secs = appState.pairingSecondsRemaining % 60
-        return String(format: "%02d:%02d", mins, secs)
-    }
-
     var body: some View {
-        VStack(spacing: 16) {
-            Text("Pair Android Device")
-                .font(.title2.bold())
-
-            if let qr = appState.qrImage, appState.isListenerReady {
-                Image(nsImage: qr)
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 220, height: 220)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-
-                Text("Expires in \(formattedCountdown)")
-                    .font(.headline.monospacedDigit())
-                    .foregroundStyle(appState.pairingSecondsRemaining <= 30 ? .red : .secondary)
-
-                if let host = appState.pairingHost {
-                    Text("\(host):\(String(appState.boundPort))")
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
+        VStack(spacing: 18) {
+            Image(systemName: "iphone.gen3")
+                .font(.system(size: 32, weight: .medium))
+                .foregroundStyle(.cyan)
+                .padding(14)
+                .background(.cyan.opacity(0.12), in: Circle())
+            Text("Connect your phone").font(.title2.bold())
+            if let code = appState.pairingCode, appState.isListenerReady {
+                Text("In Orbit on Android, select this Mac under Nearby Macs. Check the Mac ID before entering the code.")
+                    .foregroundStyle(.secondary)
+                VStack(spacing: 9) {
+                    Text("Mac ID  \(appState.pairingIdentity)").font(.system(.caption, design: .monospaced))
+                    Text("\(code.prefix(4)) \(code.suffix(4))")
+                        .font(.system(size: 36, weight: .semibold, design: .rounded).monospacedDigit())
+                        .tracking(3)
+                    Text(String(format: "Expires in %d:%02d", appState.pairingSecondsRemaining / 60, appState.pairingSecondsRemaining % 60))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
+                .padding(18).frame(maxWidth: .infinity)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+                Text(appState.pairedDeviceName == nil ? "Next time, just open Orbit on your Mac." : "Pairing a new phone replaces the saved phone.")
+                    .font(.caption).foregroundStyle(.secondary)
             } else if !appState.isListenerReady {
-                Text("Waiting for listener to bind a port…")
-                    .foregroundStyle(.secondary)
+                ProgressView("Starting Orbit…")
             } else {
-                Text("Pairing session inactive or expired.")
-                    .foregroundStyle(.secondary)
-                Button("Generate New QR Code") {
-                    appState.beginPairingSession()
-                }
+                Button("Get a new code") { appState.beginPairingSession() }
             }
-
-            Button("Close") {
-                appState.endPairingSession(reason: "user_closed")
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
+            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
         }
-        .padding(24)
-        .frame(width: 320, height: 380)
-        .onAppear {
-            appState.beginPairingSession()
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(26).frame(width: 360)
+        .onAppear { appState.beginPairingSession() }
+        .onChange(of: appState.isListenerReady) { _, ready in
+            if ready { appState.beginPairingSession() }
         }
-        .onDisappear {
-            appState.endPairingSession(reason: "window_closed")
+        .onChange(of: appState.isPairWindowOpen) { _, open in
+            if !open && appState.isConnected { dismiss() }
         }
+        .onDisappear { appState.endPairingSession(reason: "window_closed") }
     }
 }

@@ -36,6 +36,8 @@ import com.ecosync.app.data.ClipboardSyncHelper
 import com.ecosync.app.data.DeviceControlManager
 import com.ecosync.app.data.KeystoreCredentialStore
 import com.ecosync.app.network.ConnectSingleFlightGuard
+import com.ecosync.app.network.PhoneAdvertisement
+import com.ecosync.app.network.NearbyProtocol
 import com.ecosync.app.data.PairedMacCredentials
 import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.diagnostics.HeartbeatSummaryTracker
@@ -154,11 +156,11 @@ class EcoSyncService : Service() {
 
     private val audioStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            val ws = activeSocket ?: return
+            val ws = authenticatedSocket ?: return
             val state = deviceControlManager.currentState()
             if (state != lastSentDeviceState) {
                 lastSentDeviceState = state
-                ws.send(EnvelopeBuilder.buildDeviceState(state))
+                ws.send(EnvelopeBuilder.buildDeviceState(state, nearbyName.value))
             }
         }
     }
@@ -169,6 +171,9 @@ class EcoSyncService : Service() {
 
     @Volatile
     private var activeSocket: WebSocket? = null
+    // OkHttp queues sends even before onOpen. Only publish the socket after pair_ok.
+    @Volatile
+    private var authenticatedSocket: WebSocket? = null
     private var activeClient: OkHttpClient? = null
     private var pingFuture: ScheduledFuture<*>? = null
     private var pongTimeoutFuture: ScheduledFuture<*>? = null
@@ -191,6 +196,37 @@ class EcoSyncService : Service() {
 
     private val _status = MutableStateFlow(ServiceStatusSnapshot())
     val status: StateFlow<ServiceStatusSnapshot> = _status.asStateFlow()
+
+    val nearbyName = MutableStateFlow<String?>(null)
+    val nearbyEnabled = MutableStateFlow(true)
+    private val phoneAdvertisement by lazy {
+        PhoneAdvertisement(applicationContext, onState = { name ->
+            nearbyName.value = name
+            authenticatedSocket?.send(EnvelopeBuilder.buildDeviceState(deviceControlManager.currentState(), name))
+        }, onHint = { message ->
+            val status = _status.value
+            if (!isStopping && !status.isPaused && status.autoReconnectEnabled &&
+                activeSocket == null && pendingQrPair == null &&
+                NearbyProtocol.accepts(message, store.loadPairedCredentials()?.macDeviceId)
+            ) {
+                DiagnosticsLog.record("Nearby", "Retrying saved Mac after discovery hint")
+                reconnectNow()
+            }
+        })
+    }
+
+    fun savedMacId() = store.loadPairedCredentials()?.macDeviceId
+
+    fun setNearbyEnabled(enabled: Boolean) {
+        nearbyEnabled.value = enabled
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putBoolean("nearby_visible", enabled).apply()
+        refreshVisibility()
+    }
+
+    fun refreshVisibility() {
+        if (!isStopping && nearbyEnabled.value && hasLocalNetworkPermission()) phoneAdvertisement.start()
+        else phoneAdvertisement.stop()
+    }
 
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -258,10 +294,12 @@ class EcoSyncService : Service() {
         val savedAutoSyncClip = prefs.getBoolean(KEY_AUTO_SYNC_CLIPBOARD, false)
         val savedMirrorNotif = prefs.getBoolean(KEY_MIRROR_NOTIFICATIONS, false)
         val savedAutoReconnect = prefs.getBoolean(KEY_AUTO_RECONNECT, true)
+        val savedPaused = prefs.getBoolean("paused", false)
         updateStatus(
             autoSyncClipboard = savedAutoSyncClip,
             mirrorNotifications = savedMirrorNotif,
             autoReconnectEnabled = savedAutoReconnect,
+            isPaused = savedPaused,
             androidDeviceName = resolveAndroidDeviceName(),
         )
         fileTransferManager = AndroidFileTransferManager(
@@ -290,11 +328,14 @@ class EcoSyncService : Service() {
         wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         telephonyManager = applicationContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
 
+        nearbyEnabled.value = prefs.getBoolean("nearby_visible", true)
+        refreshVisibility()
         createNotificationChannel()
         logServiceStartupDiagnostics("onCreate")
         registerWifiCallback()
         registerCallStateCallbackIfPermitted()
         registerAudioStateReceiver()
+        android.app.WallpaperManager.getInstance(this).addOnColorsChangedListener(wallpaperListener, mainHandler)
         startPeriodicStatusLogging()
 
         val saved = store.loadPairedCredentials()
@@ -310,6 +351,10 @@ class EcoSyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         logServiceStartupDiagnostics("onStartCommand")
+        if (authenticatedSocket != null) {
+            startAsConnectedDeviceForeground(connectedNotificationText())
+            return START_STICKY
+        }
         startAsConnectedDeviceForeground("Waiting to connect")
         if (!hasLocalNetworkPermission()) {
             updateStatus(
@@ -330,6 +375,7 @@ class EcoSyncService : Service() {
 
     override fun onDestroy() {
         isStopping = true
+        phoneAdvertisement.stop()
         statusLogFuture?.cancel(false)
         statusLogFuture = null
         heartbeatSummary.flush()?.let { DiagnosticsLog.record("Ping", it.formatMessage()) }
@@ -340,6 +386,7 @@ class EcoSyncService : Service() {
         } catch (_: Exception) {
         }
         unregisterCallStateCallback()
+        android.app.WallpaperManager.getInstance(this).removeOnColorsChangedListener(wallpaperListener)
         unregisterAudioStateReceiver()
         closeActiveSocket(1000, "service_destroyed")
         connectGuard.reset()
@@ -362,10 +409,10 @@ class EcoSyncService : Service() {
     }
 
     fun onPermissionGranted() {
+        refreshVisibility()
         if (store.loadPairedCredentials() != null) {
+            if (activeSocket != null) return
             retryState.onConnectSuccess()
-            closeActiveSocket(1000, "permission_granted")
-            connectGuard.reset()
             connectWithDiscovery(isReconnect = true)
         } else {
             updateStatus(phase = ConnectionPhase.IDLE, detail = "Ready to pair")
@@ -376,7 +423,7 @@ class EcoSyncService : Service() {
         registerCallStateCallbackIfPermitted()
     }
 
-    fun startQrPairing(qr: PairingQrPayload) {
+    fun startNearbyPairing(qr: PairingQrPayload) {
         startAsConnectedDeviceForeground("Pairing with ${qr.deviceName}")
         if (!hasLocalNetworkPermission()) {
             updateStatus(ConnectionPhase.PERMISSION_MISSING, "Local Network permission required")
@@ -386,6 +433,7 @@ class EcoSyncService : Service() {
         nsdDiscovery.stop()
         pendingQrPair = qr
         retryState.onConnectSuccess()
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean("paused", false).apply()
         updateStatus(isPaused = false, macEndpoint = "${qr.host}:${qr.port}")
         openWebSocket(
             host = qr.host,
@@ -411,15 +459,21 @@ class EcoSyncService : Service() {
             updateStatus(phase = ConnectionPhase.IDLE, detail = "Not paired yet", isPaused = false)
             return
         }
-        updateStatus(isPaused = false)
+        // A scan must never disconnect a healthy or authenticating session.
+        if (activeSocket != null || connectGuard.isInFlight()) return
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean("paused", false).apply()
+        updateStatus(isPaused = false, mdnsEndpoint = null)
         retryState.onConnectSuccess()
-        cancelTimers()
-        closeActiveSocket(1000, "manual_retry")
-        connectGuard.reset()
+        nsdDiscovery.stop()
+        isNsdRunning = false
+        outageStartMs = 0L
+        lastNsdWindowStartMs = 0L
+        DiagnosticsLog.record("NSD", "Scanning for paired Mac")
         connectWithDiscovery(isReconnect = true)
     }
 
     fun setPaused(paused: Boolean) {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putBoolean("paused", paused).apply()
         if (paused) {
             DiagnosticsLog.record("Conn", "Connection paused by user")
             updateStatus(
@@ -494,7 +548,7 @@ class EcoSyncService : Service() {
         connectGuard.reset()
         nsdDiscovery.stop()
         pendingQrPair = null
-        val ws = activeSocket
+        val ws = authenticatedSocket
         if (ws != null) {
             try {
                 val msg = EnvelopeBuilder.buildUnpair("user_requested")
@@ -553,31 +607,37 @@ class EcoSyncService : Service() {
     fun setMacVolume(value: Double) {
         val clamped = value.coerceIn(0.0, 1.0)
         updateStatus(macVolume = clamped, deviceControlError = null)
-        activeSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "volume", value = clamped)))
+        authenticatedSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "volume", value = clamped)))
     }
 
     fun setMacMuted(muted: Boolean) {
         updateStatus(macMuted = muted, deviceControlError = null)
-        activeSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "mute", boolValue = muted)))
+        authenticatedSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "mute", boolValue = muted)))
     }
 
     fun setMacBrightness(value: Double) {
         val clamped = value.coerceIn(0.0, 1.0)
         updateStatus(macBrightness = clamped, deviceControlError = null)
-        activeSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "brightness", value = clamped)))
+        authenticatedSocket?.send(EnvelopeBuilder.buildDeviceControl(DeviceControlPayload(target = "brightness", value = clamped)))
+    }
+
+    private val wallpaperListener = android.app.WallpaperManager.OnColorsChangedListener { _, which ->
+        if (which and android.app.WallpaperManager.FLAG_SYSTEM != 0) syncWallpaperNow()
     }
 
     fun syncWallpaperNow() {
-        val ws = activeSocket ?: return
+        val ws = authenticatedSocket ?: return
         ioExecutor.execute {
             val wp = deviceControlManager.readWallpaperSyncPayload() ?: return@execute
             EcoSyncLogger.logEnvelope("SEND", "wallpaper_sync", wp.sha256.take(8))
-            ws.send(EnvelopeBuilder.buildWallpaperSync(wp))
+            if (ws === authenticatedSocket && ws.send(EnvelopeBuilder.buildWallpaperSync(wp))) {
+                DiagnosticsLog.record("Wallpaper", "Sent source=${wp.source} digest=${wp.sha256.take(12)}")
+            }
         }
     }
 
     fun syncInstalledAppsNow() {
-        val ws = activeSocket ?: return
+        val ws = authenticatedSocket ?: return
         ioExecutor.execute {
             val batches = deviceControlManager.readInstalledLauncherAppBatches(batchSize = 10)
             for (batch in batches) {
@@ -587,17 +647,8 @@ class EcoSyncService : Service() {
         }
     }
 
-    fun setCustomWallpaperUri(uri: android.net.Uri) {
-        ioExecutor.execute {
-            val wp = deviceControlManager.saveAndEncodeCustomWallpaper(uri) ?: return@execute
-            val ws = activeSocket ?: return@execute
-            EcoSyncLogger.logEnvelope("SEND", "wallpaper_sync", wp.sha256.take(8))
-            ws.send(EnvelopeBuilder.buildWallpaperSync(wp))
-        }
-    }
-
     fun sendMirroredNotification(notif: NotifPostPayload) {
-        val ws = activeSocket ?: return
+        val ws = authenticatedSocket ?: return
         val msg = EnvelopeBuilder.buildNotifPost(notif)
         EcoSyncLogger.logEnvelope("SEND", "notif_post", notif.packageName)
         if (ws.send(msg)) {
@@ -606,14 +657,14 @@ class EcoSyncService : Service() {
     }
 
     fun sendMirroredDismiss(notifId: String) {
-        val ws = activeSocket ?: return
+        val ws = authenticatedSocket ?: return
         val msg = EnvelopeBuilder.buildNotifDismiss(notifId)
         EcoSyncLogger.logEnvelope("SEND", "notif_dismiss", "sync")
         ws.send(msg)
     }
 
     fun sendCurrentClipboard() {
-        val ws = activeSocket ?: return
+        val ws = authenticatedSocket ?: return
         mainHandler.post {
                 val clip = clipboardHelper.readSystemClipboard(applicationContext) ?: return@post
                 val msg = EnvelopeBuilder.buildClipSet(clip)
@@ -625,7 +676,7 @@ class EcoSyncService : Service() {
     }
 
     fun sendTextToMac(text: String) {
-        val ws = activeSocket ?: return
+        val ws = authenticatedSocket ?: return
         val clip = clipboardHelper.prepareLocalClip(text) ?: return
         val msg = EnvelopeBuilder.buildClipSet(clip)
         EcoSyncLogger.logEnvelope("SEND", "clip_set", "share")
@@ -635,7 +686,7 @@ class EcoSyncService : Service() {
     }
 
     fun sendFileUri(uri: android.net.Uri) {
-        val ws = activeSocket ?: return
+        val ws = authenticatedSocket ?: return
         ioExecutor.execute {
             val offer = fileTransferManager.prepareOutbound(uri)
             if (offer == null) {
@@ -705,13 +756,13 @@ class EcoSyncService : Service() {
             val windowMs = NsdPolicy.windowDurationMs(outageDurationMs)
             nsdDiscovery.discoverMac(creds.macDeviceId, timeoutMs = windowMs) { discovered ->
                 isNsdRunning = false
-                if (isStopping || discovered == null || pendingQrPair != null || store.loadPairedCredentials() == null) {
+                if (isStopping || authenticatedSocket != null || _status.value.isPaused || discovered == null || pendingQrPair != null || store.loadPairedCredentials()?.macDeviceId != creds.macDeviceId) {
                     return@discoverMac
                 }
                 store.updateHostPort(discovered.host, discovered.port)
                 val newTarget = "${discovered.host}:${discovered.port}"
                 updateStatus(mdnsEndpoint = newTarget, macEndpoint = newTarget)
-                if (_status.value.phase != ConnectionPhase.CONNECTED && !_status.value.isPaused && currentAttemptTarget != newTarget) {
+                if (_status.value.phase != ConnectionPhase.CONNECTED && !_status.value.isPaused && (currentAttemptTarget != newTarget || activeSocket == null)) {
                     DiagnosticsLog.record("Conn", "NSD resolved $newTarget in parallel; switching immediately")
                     openWebSocket(
                         host = discovered.host,
@@ -755,6 +806,11 @@ class EcoSyncService : Service() {
 
         try {
             synchronized(socketLock) {
+                if (!connectGuard.owns(attemptGen)) return
+                if (pairToken == null && (authenticatedSocket != null || _status.value.isPaused || isStopping)) {
+                    connectGuard.release(attemptGen)
+                    return
+                }
                 closeActiveSocket(1000, "reconnecting")
                 heartbeat.reset()
                 currentAttemptTarget = target
@@ -799,10 +855,13 @@ class EcoSyncService : Service() {
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
-                        handleInboundMessage(webSocket, text, host, port, fingerprint, androidId, attemptGen)
+                        synchronized(socketLock) {
+                            handleInboundMessage(webSocket, text, host, port, fingerprint, androidId, attemptGen)
+                        }
                     }
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        if (webSocket !== authenticatedSocket) return
                         fileTransferManager.handleBinaryChunk(bytes.toByteArray())
                     }
 
@@ -811,13 +870,13 @@ class EcoSyncService : Service() {
                         webSocket.close(code, reason)
                     }
 
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = synchronized(socketLock) {
                         if (activeSocket !== webSocket) return
                         DiagnosticsLog.record("WS", "Closed [class=closed] code=$code reason=$reason target=$target net=$netId")
                         handleDisconnect("Closed ($code)", attemptGeneration = attemptGen)
                     }
 
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = synchronized(socketLock) {
                         if (activeSocket !== webSocket) return
                         if ((t is SocketTimeoutException || !hasLocalNetworkPermission()) && !hasLocalNetworkPermission()) {
                             DiagnosticsLog.record("Perm", "Socket failure with ACCESS_LOCAL_NETWORK missing")
@@ -868,6 +927,7 @@ class EcoSyncService : Service() {
             val header = EnvelopeHeader.parse(text)
             EcoSyncLogger.logEnvelope("RECV", header.type, header.id)
 
+            if (webSocket !== authenticatedSocket && header.type !in setOf("pair_ok", "error")) return
             when (header.type) {
                 "pair_ok" -> {
                     val pairOk = PairOkPayload.fromJson(header.payload)
@@ -890,6 +950,7 @@ class EcoSyncService : Service() {
                         store.updateHostPort(host, port)
                         DiagnosticsLog.record("Pair", "Reconnect pair_ok from ${pairOk.deviceName} ($host:$port)")
                     }
+                    authenticatedSocket = webSocket
                     retryState.onConnectSuccess()
                     connectGuard.release(attemptGeneration)
                     outageStartMs = 0L
@@ -910,7 +971,7 @@ class EcoSyncService : Service() {
                     updateConnectedNotification()
                     val initialState = deviceControlManager.currentState()
                     lastSentDeviceState = initialState
-                    webSocket.send(EnvelopeBuilder.buildDeviceState(initialState))
+                    webSocket.send(EnvelopeBuilder.buildDeviceState(initialState, nearbyName.value))
                     syncWallpaperNow()
                     syncInstalledAppsNow()
                     startHeartbeatLoop(webSocket)
@@ -920,9 +981,9 @@ class EcoSyncService : Service() {
                     val seq = header.payload.getInt("seq")
                     val now = System.currentTimeMillis()
                     val latency = heartbeat.onPongReceived(seq, now)
-                    pongTimeoutFuture?.cancel(false)
-                    pongTimeoutFuture = null
                     if (latency != null) {
+                        pongTimeoutFuture?.cancel(false)
+                        pongTimeoutFuture = null
                         heartbeatSummary.recordPong(seq, latency, now)?.let { summary ->
                             DiagnosticsLog.record("Ping", summary.formatMessage())
                         }
@@ -953,10 +1014,12 @@ class EcoSyncService : Service() {
                 }
 
                 "error" -> {
+                    pendingQrPair = null
                     val err = ErrorPayload.fromJson(header.payload)
                     DiagnosticsLog.record("Proto", "Server error ${err.code} (fatal=${err.fatal}): ${err.message}")
                     val action = ErrorActionPolicy.decide(
                         code = err.code,
+                        message = err.message,
                         fatal = err.fatal,
                         hasStoredSecret = store.loadPairedCredentials() != null,
                     )
@@ -1089,7 +1152,7 @@ class EcoSyncService : Service() {
                 "device_control" -> {
                     val ctrl = DeviceControlPayload.fromJson(header.payload)
                     val (updated, err) = deviceControlManager.applyControl(ctrl)
-                    webSocket.send(EnvelopeBuilder.buildDeviceState(updated))
+                    webSocket.send(EnvelopeBuilder.buildDeviceState(updated, nearbyName.value))
                     if (err != null) {
                         DiagnosticsLog.record("Device", "Control ${ctrl.target} failed: $err")
                         webSocket.send(EnvelopeBuilder.buildDeviceControlResult(ctrl.target, ok = false, error = err))
@@ -1142,6 +1205,12 @@ class EcoSyncService : Service() {
                 val sent = webSocket.send(pingMsg)
                 if (!sent) {
                     DiagnosticsLog.record("Ping", "Send failed for seq=$seq")
+                    synchronized(socketLock) {
+                        if (activeSocket === webSocket) {
+                            closeActiveSocket(1001, "ping_failed")
+                            handleDisconnect("Heartbeat send failed")
+                        }
+                    }
                     return@scheduleWithFixedDelay
                 }
                 pongTimeoutFuture?.cancel(false)
@@ -1174,6 +1243,7 @@ class EcoSyncService : Service() {
             DiagnosticsLog.record("Ping", summary.formatMessage())
         }
         synchronized(socketLock) {
+            authenticatedSocket = null
             activeSocket = null
         }
         if (attemptGeneration != null) {
@@ -1401,6 +1471,7 @@ class EcoSyncService : Service() {
     private fun closeActiveSocket(code: Int, reason: String) {
         synchronized(socketLock) {
             activeSocket?.let { ws ->
+                authenticatedSocket = null
                 activeSocket = null
                 try {
                     ws.close(code, reason)
@@ -1484,14 +1555,16 @@ class EcoSyncService : Service() {
         }
     }
 
-    private fun updateConnectedNotification() {
+    private fun updateConnectedNotification() = updateNotification(connectedNotificationText())
+
+    private fun connectedNotificationText(): String {
         val snap = _status.value
         val macName = snap.pairedMacName ?: "Mac"
         val batteryText = snap.macBatteryPercent?.let { pct ->
             val charging = if (snap.macIsCharging) " ⚡" else ""
             " · Mac $pct%$charging"
         }.orEmpty()
-        updateNotification("Connected to $macName$batteryText")
+        return "Connected to $macName$batteryText"
     }
 
     private fun updateNotification(text: String) {
@@ -1508,7 +1581,7 @@ class EcoSyncService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("EcoSync")
+            .setContentTitle("Orbit")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
@@ -1601,7 +1674,7 @@ class EcoSyncService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "EcoSync Connection",
+            "Orbit Connection",
             NotificationManager.IMPORTANCE_LOW,
         )
         nm.createNotificationChannel(channel)

@@ -49,14 +49,16 @@ Sent when a `device_control` command fails or requires an OS permission (such as
 ```
 
 ## 4. `wallpaper_sync` (Android → Mac)
-Sent on connect (and when picked via the Android system image picker) so Mac's companion preview displays the phone's wallpaper without requiring `MANAGE_EXTERNAL_STORAGE`.
+Sent automatically on connection, wallpaper color changes and Android app resume. The preview uses a gradient derived from system colors unless the user has granted optional all files access and Android returns a readable wallpaper image.
 ```json
 {
+  "source": "system",
   "imageBase64": "<jpeg-base64>",
   "sha256": "<hex>"
 }
 ```
-- Scaled down to max `360×720` JPEG (`<= 42 KB` raw) so the JSON envelope remains well below the 64 KB WebSocket limit.
+- The source is `system` for the Android home image and `colors` for the fallback. Older clients may omit the field.
+- The sender scales the preview to fit 480 × 960 pixels, then reduces JPEG quality and dimensions as needed to stay within 45,000 bytes before Base64 encoding. The Mac checks SHA-256 against the decoded JPEG before displaying it.
 
 ## 5. `apps_list` & `launch_app` (Launcher Grid)
 - **`apps_list` (Android → Mac, batched):**

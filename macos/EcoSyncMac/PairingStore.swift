@@ -143,9 +143,11 @@ final class PairingStore: @unchecked Sendable {
     }
 
     @discardableResult
-    func openPairingWindow() -> String {
+    func openPairingWindow(numeric: Bool = false) -> String {
         lock.withLock {
-            let token = Self.randomHex(byteCount: 32)
+            let token = numeric
+                ? String(format: "%08d", Int.random(in: 0..<100_000_000))
+                : Self.randomHex(byteCount: 32)
             activeWindow = ActivePairingWindow(
                 token: token,
                 expiresAt: nowProvider().addingTimeInterval(pairTokenTTL)

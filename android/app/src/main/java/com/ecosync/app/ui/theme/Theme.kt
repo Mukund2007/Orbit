@@ -1,16 +1,12 @@
 package com.ecosync.app.ui.theme
 
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
@@ -27,31 +23,27 @@ object EcoSyncColors {
 }
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF2563EB),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF1E3A8A),
-    secondary = Color(0xFF0F766E),
-    background = Color(0xFFF6F7FA),
-    surface = Color(0xFFF6F7FA),
-    surfaceContainerLow = Color(0xFFFFFFFF),
-    surfaceContainer = Color(0xFFF0F2F7),
-    surfaceContainerHigh = Color(0xFFE7EAF2),
-    surfaceVariant = Color(0xFFE2E8F0),
+    primary = Color(0xFF006D60), onPrimary = Color.White,
+    primaryContainer = Color(0xFFB3F5E5), onPrimaryContainer = Color(0xFF063F3A),
+    secondary = Color(0xFF465B78), secondaryContainer = Color(0xFFE0EAF4),
+    onSecondaryContainer = Color(0xFF213650),
+    background = Color(0xFFF1F5F8), surface = Color(0xFFF1F5F8),
+    onSurface = Color(0xFF101F32), onSurfaceVariant = Color(0xFF4D6074),
+    surfaceContainerLow = Color.White, surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFE5EDF3), surfaceContainerHighest = Color(0xFFD9E4EC),
+    surfaceVariant = Color(0xFFE7EFF3), outlineVariant = Color(0xFFC5D2DF),
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF8AB4F8),
-    onPrimary = Color(0xFF0A192F),
-    primaryContainer = Color(0xFF1D3557),
-    onPrimaryContainer = Color(0xFFD6E6FF),
-    secondary = Color(0xFF5EEAD4),
-    background = Color(0xFF0E1015),
-    surface = Color(0xFF0E1015),
-    surfaceContainerLow = Color(0xFF161922),
-    surfaceContainer = Color(0xFF1C202B),
-    surfaceContainerHigh = Color(0xFF232836),
-    surfaceVariant = Color(0xFF252A38),
+    primary = Color(0xFF70EFD6), onPrimary = Color(0xFF082621),
+    primaryContainer = Color(0xFF163B3E), onPrimaryContainer = Color(0xFF9AF7E4),
+    secondary = Color(0xFFA8BDFF), secondaryContainer = Color(0xFF22334B),
+    onSecondaryContainer = Color(0xFFDCE7FF),
+    background = Color(0xFF0A1018), surface = Color(0xFF0A1018),
+    onSurface = Color(0xFFF2F6FC), onSurfaceVariant = Color(0xFFA4B6CB),
+    surfaceContainerLow = Color(0xFF111824), surfaceContainer = Color(0xFF141B26),
+    surfaceContainerHigh = Color(0xFF1C2837), surfaceContainerHighest = Color(0xFF28384C),
+    surfaceVariant = Color(0xFF1C2A3B), outlineVariant = Color(0xFF415267),
 )
 
 private val EcoSyncTypography = Typography(
@@ -80,12 +72,7 @@ fun EcoSyncTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val ctx = LocalContext.current
-        if (darkTheme) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-    } else {
-        if (darkTheme) DarkColors else LightColors
-    }
+    val colorScheme = if (darkTheme) DarkColors else LightColors
 
     MaterialTheme(
         colorScheme = colorScheme,

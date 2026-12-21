@@ -30,6 +30,7 @@ android {
 
     defaultConfig {
         applicationId = "com.ecosync.app"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 29
         targetSdk = 37
         versionCode = 1
@@ -83,8 +84,13 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
     implementation(libs.okhttp)
-    implementation(libs.play.services.code.scanner)
     implementation(libs.tink.android)
+
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
 
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)

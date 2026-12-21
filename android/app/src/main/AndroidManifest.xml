@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
@@ -25,9 +27,17 @@
 
     <application
         android:allowBackup="false"
-        android:label="EcoSync"
+        android:icon="@mipmap/ic_launcher"
+        android:label="Orbit"
+        android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <receiver android:name=".service.RestoreConnectionReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -55,6 +65,7 @@
 
         <service
             android:name=".service.EcoSyncService"
+            android:stopWithTask="false"
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
@@ -72,7 +83,7 @@
         <service
             android:name=".service.EcoSyncNotificationListener"
             android:exported="true"
-            android:label="EcoSync Notification &amp; Call Bridge"
+            android:label="Orbit Notification &amp; Call Bridge"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

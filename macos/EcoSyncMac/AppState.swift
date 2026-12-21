@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import AppKit
 import UniformTypeIdentifiers
@@ -14,6 +15,88 @@ struct PhoneAppItem: Identifiable {
 @MainActor
 final class AppState {
     var isConnected: Bool = false
+    var nearbyPhones: [String: NWEndpoint] = [:]
+    var nearbyMessage: String?
+    var nearbyError: String?
+    var connectedNearbyName: String?
+    @ObservationIgnored private var phoneBrowser: NWBrowser?
+    @ObservationIgnored private var hintConnection: NWConnection?
+
+    func scanNearbyPhones() {
+        phoneBrowser?.cancel()
+        nearbyError = nil
+        nearbyPhones = [:]
+        nearbyMessage = nil
+        let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_ecosync._tcp", domain: nil), using: .tcp)
+        phoneBrowser = browser
+        browser.stateUpdateHandler = { [weak self, weak browser] state in
+            Task { @MainActor in
+                guard let self, let browser, self.phoneBrowser === browser else { return }
+                switch state {
+                case .failed(let error), .waiting(let error):
+                    EcoSyncLogger.logPublic("Nearby", "Browse unavailable: \(error)")
+                    self.nearbyError = "Check Local Network access and Wi-Fi, then rescan."
+                case .ready:
+                    self.nearbyError = nil
+                default: break
+                }
+            }
+        }
+        browser.browseResultsChangedHandler = { [weak self, weak browser] results, _ in
+            Task { @MainActor in
+                guard let self, let browser, self.phoneBrowser === browser else { return }
+                let phones = results.filter { result in
+                    guard case let .bonjour(txt) = result.metadata else { return false }
+                    return txt.dictionary["role"] == "phone"
+                }
+                self.nearbyPhones = Self.phoneEndpoints(phones.map(\.endpoint))
+                self.logNearbyStatus()
+            }
+        }
+        browser.start(queue: .main)
+    }
+
+    nonisolated static func phoneEndpoints(_ endpoints: [NWEndpoint]) -> [String: NWEndpoint] {
+        var phones: [String: NWEndpoint] = [:]
+        for endpoint in endpoints {
+            guard case let .service(name, type, _, _) = endpoint,
+                  type.trimmingCharacters(in: CharacterSet(charactersIn: ".")) == "_ecosync._tcp",
+                  !name.isEmpty else { continue }
+            phones[name] = endpoint
+        }
+        return phones
+    }
+
+    private func logNearbyStatus() {
+        let match = isConnected && connectedNearbyName.map { nearbyPhones[$0] != nil } == true
+        EcoSyncLogger.logPublic("Nearby", "phones=\(nearbyPhones.count) connectedMatch=\(match)")
+    }
+
+    func requestReconnect(_ name: String) {
+        guard !isConnected, let store = pairingStore, store.pairedDevice != nil,
+              let endpoint = nearbyPhones[name] else { return }
+        hintConnection?.cancel()
+        let connection = NWConnection(to: endpoint, using: .tcp)
+        hintConnection = connection
+        nearbyMessage = "Requesting reconnect…"
+        connection.start(queue: .main)
+        connection.send(content: Data("EcoSync/1 reconnect \(store.macDeviceId)\n".utf8),
+                        completion: .contentProcessed { [weak self, weak connection] error in
+            Task { @MainActor in
+                guard let self, let connection, self.hintConnection === connection else { return }
+                connection.cancel()
+                self.nearbyMessage = self.isConnected ? nil : (error == nil ? "Waiting for the paired phone…" : "Couldn’t reach phone.")
+            }
+        })
+        Task { @MainActor [weak self, weak connection] in
+            try? await Task.sleep(for: .seconds(8))
+            guard let self, let connection, self.hintConnection === connection else { return }
+            connection.cancel()
+            self.hintConnection = nil
+            self.nearbyMessage = nil
+        }
+    }
+
     var connectedDeviceName: String?
     var pairedDeviceName: String?
     var boundPort: UInt16 = 0
@@ -21,7 +104,8 @@ final class AppState {
 
     var isListenerReady: Bool { boundPort > 0 }
 
-    var qrImage: NSImage?
+    var pairingCode: String?
+    var pairingIdentity: String { String(certFingerprint.replacingOccurrences(of: ":", with: "").prefix(12)) }
     var pairingHost: String?
     var pairingSecondsRemaining: Int = 0
     var isPairWindowOpen: Bool = false
@@ -236,6 +320,7 @@ final class AppState {
     var phoneBatteryPercent: Int?
     var phoneIsCharging: Bool = false
     var phoneWallpaperImage: NSImage?
+    var wallpaperSource: String?
     var phoneApps: [PhoneAppItem] = []
     var launchAppError: String?
     var hasPhoneDeviceState: Bool = false
@@ -304,6 +389,7 @@ final class AppState {
 
     func startServerIfNeeded() {
         guard server == nil else { return }
+        if phoneBrowser == nil { scanNearbyPhones() }
         do {
             let bundle = try CertManager.loadOrCreateIdentity(reset: false)
             certFingerprint = bundle.fingerprint
@@ -495,6 +581,10 @@ final class AppState {
             srv.onDeviceState = { [weak self] state in
                 Task { @MainActor in
                     guard let self else { return }
+                    if self.connectedNearbyName != state.nearbyName {
+                        self.connectedNearbyName = state.nearbyName
+                        self.logNearbyStatus()
+                    }
                     self.phoneVolume = state.volume
                     self.phoneMuted = state.muted
                     if let ringer = state.ringerMode {
@@ -546,6 +636,7 @@ final class AppState {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.isConnected = connected
+                    if connected { self.nearbyMessage = nil } else { self.connectedNearbyName = nil }
                     self.connectedDeviceName = deviceName
                     self.pairedDeviceName = self.pairingStore?.pairedDevice?.deviceName
                     if connected {
@@ -588,28 +679,14 @@ final class AppState {
         let actualPort = server.boundPort
         guard actualPort > 0 else {
             EcoSyncLogger.log("Pairing", "Cannot open pairing session: listener not ready (port=0)")
-            qrImage = nil
+            pairingCode = nil
             boundPort = 0
             return
         }
         isPairWindowOpen = true
-        let token = store.openPairingWindow()
-        let host = QRCodeGenerator.primaryWiFiIPv4() ?? "127.0.0.1"
-        pairingHost = host
+        pairingCode = store.openPairingWindow(numeric: true)
+        pairingHost = QRCodeGenerator.primaryWiFiIPv4()
         boundPort = actualPort
-
-        let payload = PairingQRPayload(
-            v: EcoSyncProtocol.version,
-            deviceId: store.macDeviceId,
-            deviceName: store.macDeviceName,
-            host: host,
-            port: actualPort,
-            certFingerprint: certFingerprint,
-            pairToken: token
-        )
-        if let json = try? QRCodeGenerator.encodePayload(payload) {
-            qrImage = QRCodeGenerator.generateNSImage(from: json)
-        }
         pairingSecondsRemaining = 300
         startCountdown()
     }
@@ -618,9 +695,18 @@ final class AppState {
         countdownTimer?.invalidate()
         countdownTimer = nil
         isPairWindowOpen = false
-        qrImage = nil
+        pairingCode = nil
         pairingSecondsRemaining = 0
         pairingStore?.closePairingWindow(reason: reason)
+    }
+
+    func confirmForgetPhone() {
+        let alert = NSAlert()
+        alert.messageText = "Forget this phone?"
+        alert.informativeText = "This deletes the pairing. You’ll need a new code to connect again. You can close Orbit without forgetting your phone."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Forget phone")
+        if alert.runModal() == .alertSecondButtonReturn { unpair() }
     }
 
     func unpair() {
@@ -635,6 +721,7 @@ final class AppState {
         customPhoneName = ""
         transferProgress = nil
         phoneWallpaperImage = nil
+        wallpaperSource = nil
         phoneApps = []
         Self.deleteSavedWallpaper()
     }
@@ -806,16 +893,17 @@ final class AppState {
     }
 
     private func applyPhoneWallpaper(_ payload: WallpaperSyncPayload) {
-        guard let data = Data(base64Encoded: payload.imageBase64),
+        guard let data = payload.verifiedImageData,
               let image = NSImage(data: data) else {
             return
         }
+        wallpaperSource = payload.source
         phoneWallpaperImage = image
         if let url = Self.wallpaperFileURL() {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: .atomic)
         }
-        EcoSyncLogger.log("Device", "Updated phone wallpaper (\(data.count) bytes)")
+        EcoSyncLogger.logPublic("Device", "Wallpaper verified source=\(payload.source ?? "unknown") bytes=\(data.count) digest=\(payload.sha256.prefix(12))")
     }
 
     private func startBatteryRefreshTimer() {

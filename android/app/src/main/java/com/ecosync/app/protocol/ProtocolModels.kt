@@ -270,10 +270,12 @@ data class DeviceControlResultPayload(
 data class WallpaperSyncPayload(
     val imageBase64: String,
     val sha256: String,
+    val source: String = "unknown",
 ) {
     companion object {
         fun fromJson(obj: JSONObject): WallpaperSyncPayload = WallpaperSyncPayload(
             imageBase64 = obj.getString("imageBase64"),
+            source = obj.optString("source", "unknown"),
             sha256 = obj.getString("sha256"),
         )
     }
@@ -581,8 +583,9 @@ object EnvelopeBuilder {
         return wrap("call_action_result", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }
 
-    fun buildDeviceState(state: DeviceStatePayload): String {
+    fun buildDeviceState(state: DeviceStatePayload, nearbyName: String? = null): String {
         val payload = JSONObject().apply {
+            if (nearbyName != null) put("nearbyName", nearbyName)
             put("volume", state.volume)
             put("muted", state.muted)
             if (state.brightness != null) put("brightness", state.brightness)
@@ -616,6 +619,7 @@ object EnvelopeBuilder {
         val payload = JSONObject().apply {
             put("imageBase64", wallpaper.imageBase64)
             put("sha256", wallpaper.sha256)
+            put("source", wallpaper.source)
         }
         return wrap("wallpaper_sync", payload, UUID.randomUUID().toString(), System.currentTimeMillis())
     }

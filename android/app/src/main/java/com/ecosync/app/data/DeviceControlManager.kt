@@ -9,7 +9,11 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
-import android.net.Uri
+import android.app.WallpaperManager
+import android.graphics.Paint
+import android.graphics.LinearGradient
+import android.graphics.Shader
+import android.os.Environment
 import android.os.BatteryManager
 import android.os.Build
 import android.util.Base64
@@ -20,7 +24,6 @@ import com.ecosync.app.protocol.DeviceStatePayload
 import com.ecosync.app.protocol.PhoneAppInfoPayload
 import com.ecosync.app.protocol.WallpaperSyncPayload
 import java.io.ByteArrayOutputStream
-import java.io.File
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -87,31 +90,30 @@ class DeviceControlManager(private val appContext: Context) {
     }
 
     fun readWallpaperSyncPayload(): WallpaperSyncPayload? {
-        // Wallpaper sync uses only the user-picked image stored locally in filesDir.
-        val customFile = File(appContext.filesDir, "custom_wallpaper.jpg")
-        if (customFile.exists()) {
-            val bytes = customFile.readBytes()
-            if (bytes.isNotEmpty() && bytes.size <= 42_000) {
-                return WallpaperSyncPayload(
-                    imageBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
-                    sha256 = BinaryChunkCodec.sha256Hex(bytes),
-                )
+        val manager = WallpaperManager.getInstance(appContext)
+        if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+            val bitmap = runCatching {
+                manager.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)?.use {
+                    decodeSampledBitmapFromFd(it.fileDescriptor)
+                }
+            }.getOrNull()
+            if (bitmap != null) {
+                val payload = encodeBitmapToWallpaperPayload(bitmap, "system")
+                if (payload != null) return payload
             }
         }
-        return null
-    }
-
-    fun saveAndEncodeCustomWallpaper(uri: Uri): WallpaperSyncPayload? {
-        val raw = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
-        val sample = computeInSampleSize(opts.outWidth, opts.outHeight, 360, 720)
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, decodeOpts) ?: return null
-        val payload = encodeBitmapToWallpaperPayload(bmp) ?: return null
-        val compressed = Base64.decode(payload.imageBase64, Base64.NO_WRAP)
-        File(appContext.filesDir, "custom_wallpaper.jpg").writeBytes(compressed)
-        return payload
+        // Public wallpaper colors work without broad storage access, including live wallpapers.
+        val colors = runCatching { manager.getWallpaperColors(WallpaperManager.FLAG_SYSTEM) }.getOrNull()
+        val primary = colors?.primaryColor?.toArgb() ?: 0xff295576.toInt()
+        val secondary = colors?.secondaryColor?.toArgb() ?: primary
+        val accent = colors?.tertiaryColor?.toArgb() ?: 0xff11182e.toInt()
+        val preview = Bitmap.createBitmap(360, 720, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.DITHER_FLAG).apply {
+            shader = LinearGradient(20f, 0f, 340f, 720f, intArrayOf(primary, secondary, accent),
+                null, Shader.TileMode.CLAMP)
+        }
+        Canvas(preview).drawPaint(paint)
+        return encodeBitmapToWallpaperPayload(preview, "colors")
     }
 
     private fun decodeSampledBitmapFromFd(fd: java.io.FileDescriptor): Bitmap? {
@@ -135,28 +137,28 @@ class DeviceControlManager(private val appContext: Context) {
         return inSampleSize
     }
 
-    private fun encodeBitmapToWallpaperPayload(bitmap: Bitmap): WallpaperSyncPayload? {
-        val maxW = 360f
-        val maxH = 720f
+    private fun encodeBitmapToWallpaperPayload(bitmap: Bitmap, source: String): WallpaperSyncPayload? {
+        val maxW = 480f
+        val maxH = 960f
         val scale = min(maxW / bitmap.width.toFloat(), maxH / bitmap.height.toFloat()).coerceAtMost(1f)
         val targetW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
         val targetH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
-        val scaled = if (targetW != bitmap.width || targetH != bitmap.height) {
-            Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
-        } else {
-            bitmap
-        }
-
-        for (quality in listOf(80, 65, 50, 35)) {
-            val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            val bytes = out.toByteArray()
-            if (bytes.size <= 40_000) {
+        // Leave room for Base64 and the envelope within the 64 KiB frame.
+        var scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        while (true) {
+            for (quality in listOf(91, 82, 72, 60)) {
+                val out = ByteArrayOutputStream()
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, quality, out) || out.size() > 45_000) continue
+                val bytes = out.toByteArray()
                 return WallpaperSyncPayload(
                     imageBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
                     sha256 = BinaryChunkCodec.sha256Hex(bytes),
+                    source = source,
                 )
             }
+            if (maxOf(scaled.width, scaled.height) <= 96) break
+            scaled = Bitmap.createScaledBitmap(scaled, (scaled.width * 3 / 4).coerceAtLeast(1),
+                (scaled.height * 3 / 4).coerceAtLeast(1), true)
         }
         return null
     }

@@ -210,15 +210,15 @@ final class SoundAlertController {
     init(
         loader: SystemSoundLoading? = nil,
         nowProvider: @escaping () -> Date = Date.init,
-        ringCandidates: [String] = SoundAlertController.defaultRingCandidates,
-        notificationCandidates: [String] = SoundAlertController.defaultNotificationCandidates,
+        ringCandidates: [String]? = nil,
+        notificationCandidates: [String]? = nil,
         ringTimeoutSeconds: TimeInterval = 30.0,
         notificationCooldownSeconds: TimeInterval = 3.0
     ) {
         self.loader = loader ?? NSSystemSoundLoader()
         self.nowProvider = nowProvider
-        self.ringCandidates = ringCandidates
-        self.notificationCandidates = notificationCandidates
+        self.ringCandidates = ringCandidates ?? Self.defaultRingCandidates
+        self.notificationCandidates = notificationCandidates ?? Self.defaultNotificationCandidates
         self.ringTimeoutSeconds = ringTimeoutSeconds
         self.notificationCooldownSeconds = notificationCooldownSeconds
     }
@@ -227,7 +227,7 @@ final class SoundAlertController {
         let shouldRing = (callState == "ringing") && ringEnabled && (callAlertMode != "off")
         if shouldRing {
             if !isRinging || isTestRinging {
-                startLoopingRing(isTest: false, timeoutSeconds: ringTimeoutSeconds)
+                _ = startLoopingRing(isTest: false, timeoutSeconds: ringTimeoutSeconds)
             }
         } else if isRinging && !isTestRinging {
             stopRing()

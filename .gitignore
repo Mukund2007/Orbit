@@ -14,6 +14,7 @@ keystore.properties
 .idea/
 *.iml
 .cxx/
+**/.kotlin/
 
 # Secrets & Certificates
 *.jks

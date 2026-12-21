@@ -39,6 +39,9 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -117,6 +120,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ecosync.app.data.KeystoreCredentialStore
 import com.ecosync.app.diagnostics.DiagnosticsLog
 import com.ecosync.app.protocol.PairingQrPayload
+import com.ecosync.app.network.NearbyMac
+import com.ecosync.app.network.NearbyMacBrowser
 import com.ecosync.app.service.ClipboardTileService
 import com.ecosync.app.service.ConnectionPhase
 import com.ecosync.app.service.EcoSyncService
@@ -129,9 +134,6 @@ import com.ecosync.app.ui.components.segmentedGlassShape
 import com.ecosync.app.ui.screens.SettingsTabScreen
 import com.ecosync.app.ui.theme.EcoSyncColors
 import com.ecosync.app.ui.theme.EcoSyncTheme
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
-import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -201,7 +203,7 @@ private fun EcoSyncAppScreen(
     var hasContactsPerm by remember { mutableStateOf(checkContactsPermission(activity)) }
     var isBatteryExempt by remember { mutableStateOf(checkBatteryExemption(activity)) }
     var isStandbyRestricted by remember { mutableStateOf(checkStandbyRestricted(activity)) }
-    var qrError by remember { mutableStateOf<String?>(null) }
+    var pairingError by remember { mutableStateOf<String?>(null) }
 
     val localNetLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -239,19 +241,13 @@ private fun EcoSyncAppScreen(
         }
     }
 
-    val wallpaperPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) {
-            service?.setCustomWallpaperUri(uri)
-        }
-    }
-
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, service) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasLocalNetPerm = checkLocalNetPermission(activity)
+                service?.refreshVisibility()
+                service?.syncWallpaperNow()
                 hasNotifPerm = checkNotifPermission(activity)
                 hasNotifAccess = checkNotificationListenerEnabled(activity)
                 hasAnswerCallPerm = checkAnswerCallPermission(activity)
@@ -281,7 +277,7 @@ private fun EcoSyncAppScreen(
             title = { Text("Local Network Access") },
             text = {
                 Text(
-                    "EcoSync connects directly to your Mac over Wi-Fi without cloud servers. " +
+                    "Orbit connects directly to your Mac over Wi-Fi without cloud servers. " +
                         "Android 17 requires Local Network permission so your phone can discover and reach your Mac."
                 )
             },
@@ -303,27 +299,55 @@ private fun EcoSyncAppScreen(
         )
     }
 
-    val triggerQrScan: () -> Unit = {
-        qrError = null
-        if (!hasLocalNetPerm) {
-            showLocalNetRationale = true
-        } else {
-            launchQrScanner(
-                activity = activity,
-                onSuccess = { qr ->
-                    ContextCompat.startForegroundService(
-                        activity,
-                        Intent(activity, EcoSyncService::class.java),
+    var selectedMac by remember { mutableStateOf<NearbyMac?>(null) }
+    var forget by remember { mutableStateOf(false) }
+    if (forget) {
+        AlertDialog(
+            onDismissRequest = { forget = false },
+            title = { Text("Forget this Mac?") },
+            text = { Text("You’ll need a new code to reconnect. To take a break, use Pause on the home screen instead.") },
+            confirmButton = { TextButton(onClick = { forget = false; service?.unpair() }) { Text("Forget Mac") } },
+            dismissButton = { TextButton(onClick = { forget = false }) { Text("Cancel") } },
+        )
+    }
+    selectedMac?.let { mac ->
+        var digits by remember(mac) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { selectedMac = null },
+            title = { Text("Connect to ${mac.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("On your Mac, choose Show code. Enter the code only if the Mac ID matches.")
+                    Text("Mac ID  ${mac.identity}", style = MaterialTheme.typography.titleMedium)
+                    androidx.compose.material3.OutlinedTextField(
+                        value = digits, onValueChange = { digits = it.filter { ch -> ch in '0'..'9' }.take(8) },
+                        singleLine = true, label = { Text("8-digit code") },
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.NumberPassword),
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
                     )
-                    service?.startQrPairing(qr)
-                    selectedTab = 0
-                },
-                onError = { msg -> qrError = msg },
-            )
+                    if (snapshot.pairedMacName != null) Text("Connecting replaces your saved Mac.")
+                }
+            },
+            confirmButton = {
+                Button(enabled = digits.length == 8 && service != null, onClick = {
+                    val target = PairingQrPayload(1, mac.id, mac.name, mac.host, mac.port, mac.fingerprint, digits)
+                    ContextCompat.startForegroundService(activity, Intent(activity, EcoSyncService::class.java))
+                    service?.startNearbyPairing(target)
+                    selectedMac = null
+                }) { Text("Connect") }
+            },
+            dismissButton = { TextButton(onClick = { selectedMac = null }) { Text("Cancel") } },
+        )
+    }
+    val nearby: @Composable () -> Unit = {
+        if (service != null && hasLocalNetPerm) NearbyMacCard(service, snapshot) { mac ->
+            if (mac.supportsCode) selectedMac = mac
+            else pairingError = "Update Orbit on your Mac to pair with a code."
         }
     }
 
-    val isPaired = snapshot.pairedMacName != null || snapshot.phase == ConnectionPhase.CONNECTED
+    val isPaired = remember(service, snapshot.phase, snapshot.pairedMacName) { service?.savedMacId() != null } || snapshot.phase == ConnectionPhase.CONNECTED
 
     GlassBackdrop {
         Box(
@@ -335,13 +359,14 @@ private fun EcoSyncAppScreen(
             if (selectedTab == 0) {
                 if (!isPaired) {
                     OnboardingScreen(
+                        nearby = nearby,
                         hasLocalNetPerm = hasLocalNetPerm,
                         hasNotifPerm = hasNotifPerm,
                         hasPhoneStatePerm = hasPhoneStatePerm,
                         hasAnswerCallPerm = hasAnswerCallPerm,
                         isBatteryExempt = isBatteryExempt,
                         snapshot = snapshot,
-                        qrError = qrError,
+                        pairingError = pairingError,
                         onRequestLocalNet = { showLocalNetRationale = true },
                         onOpenAppSettings = { openAppSettings(activity) },
                         onRequestNotif = {
@@ -359,12 +384,12 @@ private fun EcoSyncAppScreen(
                             )
                         },
                         onRequestBatteryExemption = { openBatteryOptimizationSettings(activity) },
-                        onScanQr = triggerQrScan,
                     )
                 } else {
                     HomeGlassScreen(
+                        nearby = nearby,
                         snapshot = snapshot,
-                        qrError = qrError,
+                        pairingError = pairingError,
                         hasLocalNetPerm = hasLocalNetPerm,
                         hasNotifAccess = hasNotifAccess,
                         hasAnswerCallPerm = hasAnswerCallPerm,
@@ -385,25 +410,14 @@ private fun EcoSyncAppScreen(
                                 ),
                             )
                         },
-                        onPickWallpaper = { wallpaperPickerLauncher.launch(arrayOf("image/*")) },
                         onRequestBatteryExemption = { openBatteryOptimizationSettings(activity) },
                         onSendClipboard = { service?.sendCurrentClipboard() },
                         onSendFile = { filePickerLauncher.launch(arrayOf("*/*")) },
-                        onToggleAutoReconnect = { enabled -> service?.setAutoReconnect(enabled) },
-                        onToggleAutoSyncClipboard = { enabled -> service?.setAutoSyncClipboard(enabled) },
-                        onToggleMirrorNotifications = { enabled ->
-                            if (enabled && !hasNotifAccess) {
-                                openNotificationListenerSettings(activity)
-                            } else {
-                                service?.setMirrorNotifications(enabled)
-                            }
-                        },
                         onSetMacVolume = { value -> service?.setMacVolume(value) },
                         onSetMacMuted = { muted -> service?.setMacMuted(muted) },
                         onSetMacBrightness = { value -> service?.setMacBrightness(value) },
                         onTogglePause = { paused -> service?.setPaused(paused) },
                         onReconnect = { service?.reconnectNow() },
-                        onRescanQr = triggerQrScan,
                     )
                 }
             } else {
@@ -447,7 +461,7 @@ private fun EcoSyncAppScreen(
                         }
                     },
                     onReconnect = { service?.reconnectNow() },
-                    onUnpair = { service?.unpair() },
+                    onUnpair = { forget = true },
                 )
             }
         }
@@ -455,7 +469,6 @@ private fun EcoSyncAppScreen(
         GlassFloatingBottomBar(
             selectedTab = selectedTab,
             onSelectTab = { selectedTab = it },
-            onScanQr = triggerQrScan,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -463,19 +476,19 @@ private fun EcoSyncAppScreen(
 
 @Composable
 private fun OnboardingScreen(
+    nearby: @Composable () -> Unit,
     hasLocalNetPerm: Boolean,
     hasNotifPerm: Boolean,
     hasPhoneStatePerm: Boolean,
     hasAnswerCallPerm: Boolean,
     isBatteryExempt: Boolean,
     snapshot: ServiceStatusSnapshot,
-    qrError: String?,
+    pairingError: String?,
     onRequestLocalNet: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onRequestNotif: () -> Unit,
     onRequestCallPerms: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
-    onScanQr: () -> Unit,
 ) {
     val scrollState = rememberScrollState()
 
@@ -483,11 +496,10 @@ private fun OnboardingScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(top = 8.dp, bottom = 112.dp),
+            .padding(top = 8.dp, bottom = 132.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        TopStatusStrip(snapshot = snapshot, isPaired = false, onTogglePause = {}, onReconnect = {})
-
+        TopStatusStrip(snapshot = snapshot, isPaired = false, onTogglePause = {})
         GlassCard(
             shape = RoundedCornerShape(28.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -513,36 +525,25 @@ private fun OnboardingScreen(
                         modifier = Modifier.size(30.dp),
                     )
                 }
-                Text("Connect to your Mac", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "Private, encrypted Wi-Fi link for clipboard, files, notifications, and calls.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Button(
-                    onClick = onScanQr,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp)
-                        .height(48.dp),
-                ) {
-                    Icon(EcoSyncIcons.QrCode, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Scan Mac Pairing QR", style = MaterialTheme.typography.titleSmall)
-                }
+                Text("Connect your Mac", style = MaterialTheme.typography.headlineSmall)
+                Text("Open Orbit on your Mac, then enter its code once. Future connections are automatic.",
+                    style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        nearby()
+        if (snapshot.phase == ConnectionPhase.ERROR) {
+            Text(snapshot.detail, color = MaterialTheme.colorScheme.error)
+        }
 
-        if (qrError != null) {
+        if (pairingError != null) {
             GlassCard(
                 shape = RoundedCornerShape(18.dp),
                 tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = qrError,
+                    text = pairingError,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(14.dp),
@@ -582,7 +583,7 @@ private fun OnboardingScreen(
                 title = "Phone & Call Detection",
                 subtitle = when {
                     hasCallReady -> "Call ringing, timer & Answer/End enabled"
-                    !hasPhoneStatePerm -> "Recommended: lets EcoSync read RINGING vs active calls accurately"
+                    !hasPhoneStatePerm -> "Recommended: lets Orbit read RINGING vs active calls accurately"
                     else -> "Recommended: allow Answer Phone Calls for Mac call controls"
                 },
                 done = hasCallReady,
@@ -663,139 +664,62 @@ private fun TopStatusStrip(
     snapshot: ServiceStatusSnapshot,
     isPaired: Boolean,
     onTogglePause: (Boolean) -> Unit,
-    onReconnect: () -> Unit,
 ) {
-    val (statusLabel, dotColor) = when {
-        snapshot.isPaused -> "Paused" to MaterialTheme.colorScheme.onSurfaceVariant
-        snapshot.phase == ConnectionPhase.CONNECTED -> "Connected" to EcoSyncColors.ConnectedGreen
-        snapshot.phase == ConnectionPhase.DISCOVERING ||
-            snapshot.phase == ConnectionPhase.CONNECTING ||
-            snapshot.phase == ConnectionPhase.PINNED_TLS_OK -> "Connecting…" to EcoSyncColors.WarningAmber
-        snapshot.phase == ConnectionPhase.PERMISSION_MISSING -> "Permission Missing" to EcoSyncColors.ErrorRed
-        snapshot.phase == ConnectionPhase.ERROR -> "Error" to EcoSyncColors.ErrorRed
-        snapshot.phase == ConnectionPhase.DISCONNECTED -> "Disconnected" to EcoSyncColors.WarningAmber
-        else -> "EcoSync" to MaterialTheme.colorScheme.primary
-    }
-
-    GlassCard(
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier.fillMaxWidth(),
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val isLiveConnected = snapshot.phase == ConnectionPhase.CONNECTED && !snapshot.isPaused
-                val beaconTransition = rememberInfiniteTransition(label = "statusBeacon")
-                val pulseScale by beaconTransition.animateFloat(
-                    initialValue = 1f,
-                    targetValue = if (isLiveConnected) 1.45f else 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(1400, easing = EaseInOutSine),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "pulseScale",
-                )
-                val pulseAlpha by beaconTransition.animateFloat(
-                    initialValue = 0.55f,
-                    targetValue = 0.08f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(1400, easing = EaseInOutSine),
-                        repeatMode = RepeatMode.Reverse,
-                    ),
-                    label = "pulseAlpha",
-                )
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(16.dp),
-                ) {
-                    if (isLiveConnected) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .graphicsLayer {
-                                    scaleX = pulseScale
-                                    scaleY = pulseScale
-                                    alpha = pulseAlpha
-                                }
-                                .clip(CircleShape)
-                                .background(dotColor),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
-                }
-                Text(
-                    text = statusLabel,
-                    style = MaterialTheme.typography.titleSmall,
-                )
-                if (snapshot.phase == ConnectionPhase.CONNECTED) {
-                    snapshot.lastLatencyMs?.let { ms ->
-                        Text(
-                            text = "· ${ms} ms",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+        Canvas(Modifier.size(28.dp)) {
+            listOf(.14f, .42f, .7f, 1f, .56f, .32f, .12f).forEachIndexed { i, fraction ->
+                val x = size.width * (i + 1) / 8
+                val half = size.height * fraction * .44f
+                drawLine(colors.primary, Offset(x, center.y - half), Offset(x, center.y + half),
+                    strokeWidth = 2.1.dp.toPx(), cap = StrokeCap.Round)
             }
-
-            if (isPaired) {
-                Surface(
-                    onClick = {
-                        if (snapshot.isPaused) {
-                            onTogglePause(false)
-                            onReconnect()
-                        } else {
-                            onTogglePause(true)
-                        }
-                    },
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    shape = CircleShape,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (snapshot.isPaused) EcoSyncIcons.Play else EcoSyncIcons.Pause,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = if (snapshot.isPaused) "Resume" else "Pause",
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-            } else {
-                Text(
-                    text = "v${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        }
+        Text("Orbit", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        if (isPaired) {
+            TextButton(onClick = { onTogglePause(!snapshot.isPaused) }) {
+                Icon(if (snapshot.isPaused) EcoSyncIcons.Play else EcoSyncIcons.Pause,
+                    contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (snapshot.isPaused) "Resume" else "Pause")
             }
         }
     }
 }
 
 @Composable
+private fun SyncWave(modifier: Modifier) {
+    Canvas(modifier.background(Brush.horizontalGradient(
+        listOf(Color(0xFF112933), Color(0xFF0E1C33), Color(0xFF1E244F))
+    ))) {
+        val w = size.width
+        val h = size.height
+        val brush = Brush.horizontalGradient(
+            listOf(Color.Transparent, Color(0x6530CEEE), Color(0xFF70EFD6), Color(0xFF8989FF)),
+            startX = w * .31f, endX = w,
+        )
+        repeat(33) { index ->
+            val t = index / 32f
+            val path = Path().apply {
+                moveTo(w * .2f, h * (.52f + t * .8f))
+                cubicTo(w * .61f, h * (1.85f - 1.42f * t),
+                    w * .67f, h * (-.86f + 2.1f * t),
+                    w * 1.08f, h * (.9f - 1.25f * t))
+            }
+            drawPath(path, brush, style = Stroke(width = .74.dp.toPx()))
+        }
+    }
+}
+
+@Composable
 private fun HomeGlassScreen(
+    nearby: @Composable () -> Unit,
     snapshot: ServiceStatusSnapshot,
-    qrError: String?,
+    pairingError: String?,
     hasLocalNetPerm: Boolean,
     hasNotifAccess: Boolean,
     hasAnswerCallPerm: Boolean,
@@ -808,45 +732,22 @@ private fun HomeGlassScreen(
     onOpenAppSettings: () -> Unit,
     onOpenNotifListenerSettings: () -> Unit,
     onRequestAnswerCallPerm: () -> Unit,
-    onPickWallpaper: () -> Unit,
     onRequestBatteryExemption: () -> Unit,
     onSendClipboard: () -> Unit,
     onSendFile: () -> Unit,
-    onToggleAutoReconnect: (Boolean) -> Unit,
-    onToggleAutoSyncClipboard: (Boolean) -> Unit,
-    onToggleMirrorNotifications: (Boolean) -> Unit,
     onSetMacVolume: (Double) -> Unit,
     onSetMacMuted: (Boolean) -> Unit,
     onSetMacBrightness: (Double) -> Unit,
     onTogglePause: (Boolean) -> Unit,
     onReconnect: () -> Unit,
-    onRescanQr: () -> Unit,
 ) {
     val context = LocalContext.current
     val isConnected = snapshot.phase == ConnectionPhase.CONNECTED
     val scrollState = rememberScrollState()
     var isDraggingControl by remember { mutableStateOf(false) }
-    var previousPhase by remember { mutableStateOf(snapshot.phase) }
-    var showConnectedToast by remember { mutableStateOf(false) }
     var clipboardSentPulse by remember { mutableStateOf(false) }
     var lastCelebratedFileAtMs by remember { mutableLongStateOf(snapshot.lastReceivedFileAtMs ?: 0L) }
     var dismissedFileAtMs by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(snapshot.phase) {
-        if (previousPhase != ConnectionPhase.CONNECTED && snapshot.phase == ConnectionPhase.CONNECTED) {
-            showConnectedToast = true
-        } else if (snapshot.phase != ConnectionPhase.CONNECTED) {
-            showConnectedToast = false
-        }
-        previousPhase = snapshot.phase
-    }
-
-    LaunchedEffect(showConnectedToast) {
-        if (showConnectedToast) {
-            delay(3200L)
-            showConnectedToast = false
-        }
-    }
 
     LaunchedEffect(clipboardSentPulse) {
         if (clipboardSentPulse) {
@@ -885,58 +786,22 @@ private fun HomeGlassScreen(
             snapshot = snapshot,
             isPaired = true,
             onTogglePause = onTogglePause,
-            onReconnect = onReconnect,
         )
-
-        AnimatedVisibility(
-            visible = showConnectedToast && isConnected,
-            enter = fadeIn(tween(260)) + expandVertically(tween(260)) + scaleIn(
-                initialScale = 0.94f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-            ),
-            exit = fadeOut(tween(280)) + shrinkVertically(tween(260)),
-        ) {
-            GlassCard(
-                shape = CircleShape,
-                tint = EcoSyncColors.ConnectedGreen.copy(alpha = 0.22f),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = EcoSyncColors.ConnectedGreen,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Connected to ${snapshot.pairedMacName ?: "Mac"}",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        }
 
         HeroMacGlassCard(
             snapshot = snapshot,
             onQuickConnect = onReconnect,
         )
+        if (!isConnected) nearby()
 
-        if (qrError != null) {
+        if (pairingError != null) {
             GlassCard(
                 shape = RoundedCornerShape(18.dp),
                 tint = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
-                    text = qrError,
+                    text = pairingError,
                     color = MaterialTheme.colorScheme.onErrorContainer,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(14.dp),
@@ -982,8 +847,7 @@ private fun HomeGlassScreen(
             }
         }
 
-        // Expressive Quick Actions (Clipboard | Send File | Wallpaper)
-        Row(
+        if (isConnected) Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1000,25 +864,18 @@ private fun HomeGlassScreen(
                 modifier = Modifier.weight(1f),
             )
             QuickGlassActionTile(
-                icon = Icons.Rounded.Add,
-                label = "Send File",
+                icon = EcoSyncIcons.ArrowUp,
+                label = "Send file",
                 enabled = isConnected,
                 emphasized = true,
                 onClick = onSendFile,
-                modifier = Modifier.weight(1f),
-            )
-            QuickGlassActionTile(
-                icon = EcoSyncIcons.Wallpaper,
-                label = "Wallpaper",
-                enabled = true,
-                emphasized = false,
-                onClick = onPickWallpaper,
                 modifier = Modifier.weight(1f),
             )
         }
 
         // Remote Controls Glass Card (when connected)
         if (isConnected) {
+            Text("Mac controls", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 3.dp, top = 6.dp))
             MacControlsGlassCard(
                 macVolume = snapshot.macVolume ?: 0.5,
                 macMuted = snapshot.macMuted,
@@ -1031,56 +888,7 @@ private fun HomeGlassScreen(
             )
         }
 
-        // Configure Pill + Segmented Glass Continuity Cards
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-            shape = CircleShape,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(
-                    imageVector = EcoSyncIcons.SettingsGear,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = "Configure",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            SegmentedGlassToggleRow(
-                icon = EcoSyncIcons.RefreshLink,
-                title = "Auto re-connect",
-                subtitle = "Attempted when disconnected unexpectedly",
-                checked = snapshot.autoReconnectEnabled,
-                shape = segmentedGlassShape(0, 3),
-                onCheckedChange = onToggleAutoReconnect,
-            )
-            SegmentedGlassToggleRow(
-                icon = EcoSyncIcons.Clipboard,
-                title = "Auto-Sync Mac Clipboard",
-                subtitle = "Paste text copied on your Mac",
-                checked = snapshot.autoSyncClipboard,
-                shape = segmentedGlassShape(1, 3),
-                onCheckedChange = onToggleAutoSyncClipboard,
-            )
-            SegmentedGlassToggleRow(
-                icon = Icons.Rounded.Notifications,
-                title = "Mirror Notifications & Calls",
-                subtitle = if (hasNotifAccess) "Popups, replies & calls on Mac" else "Notification Access needed",
-                checked = snapshot.mirrorNotifications && hasNotifAccess,
-                shape = segmentedGlassShape(2, 3),
-                onCheckedChange = onToggleMirrorNotifications,
-            )
-        }
+        if (isConnected) nearby()
 
         // Unreachable Mac Banner
         if (snapshot.isUnreachable && !isConnected && !snapshot.isPaused) {
@@ -1097,8 +905,7 @@ private fun HomeGlassScreen(
                         color = MaterialTheme.colorScheme.error,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onReconnect, shape = RoundedCornerShape(14.dp)) { Text("Retry") }
-                        FilledTonalButton(onClick = onRescanQr, shape = RoundedCornerShape(14.dp)) { Text("Scan QR again") }
+                        Button(onClick = onReconnect, shape = RoundedCornerShape(14.dp)) { Text("Reconnect") }
                     }
                 }
             }
@@ -1121,7 +928,7 @@ private fun HomeGlassScreen(
                         if (isStandbyRestricted) {
                             "App standby bucket is RESTRICTED. Android may throttle background reconnects."
                         } else {
-                            "Battery optimization is enabled. Set EcoSync to Unrestricted so reconnects survive sleep."
+                            "Battery optimization is enabled. Set Orbit to Unrestricted so reconnects survive sleep."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1195,217 +1002,46 @@ private fun HeroMacGlassCard(
     snapshot: ServiceStatusSnapshot,
     onQuickConnect: () -> Unit,
 ) {
-    val isConnected = snapshot.phase == ConnectionPhase.CONNECTED
-    val timeFormatter = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        // Upper Hero Card
-        GlassCard(
-            shape = segmentedGlassShape(0, 2, outer = 28.dp, inner = 8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (isConnected) "Connected Device" else "Last Connected Device",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-
-                    snapshot.macBatteryPercent?.let { pct ->
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f),
-                            shape = CircleShape,
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (snapshot.macIsCharging) EcoSyncIcons.Bolt else EcoSyncIcons.Battery,
-                                    contentDescription = if (snapshot.macIsCharging) "Mac battery charging" else "Mac battery",
-                                    tint = if (snapshot.macIsCharging) EcoSyncColors.ConnectedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(13.dp),
-                                )
-                                Text(
-                                    "$pct%",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val floatTransition = rememberInfiniteTransition(label = "connectedMacFloat")
-                    val floatY by floatTransition.animateFloat(
-                        initialValue = -3f,
-                        targetValue = 3f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(2400, easing = EaseInOutSine),
-                            repeatMode = RepeatMode.Reverse,
-                        ),
-                        label = "macFloatY",
-                    )
-                    val haloScale by floatTransition.animateFloat(
-                        initialValue = 1.0f,
-                        targetValue = 1.32f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(2200, easing = LinearEasing),
-                            repeatMode = RepeatMode.Restart,
-                        ),
-                        label = "macHaloScale",
-                    )
-                    val haloAlpha by floatTransition.animateFloat(
-                        initialValue = 0.34f,
-                        targetValue = 0f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(2200, easing = LinearEasing),
-                            repeatMode = RepeatMode.Restart,
-                        ),
-                        label = "macHaloAlpha",
-                    )
-
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(80.dp)
-                            .offset(y = if (isConnected) floatY.dp else 0.dp),
-                    ) {
-                        if (isConnected) {
-                            Box(
-                                modifier = Modifier
-                                    .size(66.dp)
-                                    .graphicsLayer {
-                                        scaleX = haloScale
-                                        scaleY = haloScale
-                                        alpha = haloAlpha
-                                    }
-                                    .clip(RoundedCornerShape(22.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                            )
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(66.dp)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(
-                                    if (isConnected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                                    else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f),
-                                ),
-                        ) {
-                            Icon(
-                                imageVector = EcoSyncIcons.MacLaptop,
-                                contentDescription = null,
-                                tint = if (isConnected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(34.dp),
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = snapshot.pairedMacName ?: "Mac",
-                        style = MaterialTheme.typography.headlineSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-
-                    val subtitleText = when {
-                        snapshot.isPaused -> "Connection paused"
-                        isConnected && snapshot.lastHeartbeatMs != null ->
-                            "Last heartbeat · ${timeFormatter.format(Date(snapshot.lastHeartbeatMs))}"
-                        else -> snapshot.detail
-                    }
-                    Text(
-                        text = subtitleText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-
-                if (!isConnected) {
-                    Button(
-                        onClick = onQuickConnect,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                    ) {
-                        Icon(EcoSyncIcons.RefreshLink, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            if (snapshot.isPaused) "Resume & Connect" else "Quick Connect",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                    }
-                }
+    val connected = snapshot.phase == ConnectionPhase.CONNECTED
+    val status = when {
+        snapshot.isPaused -> "Paused"
+        connected -> "Connected"
+        snapshot.phase == ConnectionPhase.PERMISSION_MISSING -> "Access needed"
+        snapshot.phase == ConnectionPhase.ERROR -> "Connection failed"
+        snapshot.phase == ConnectionPhase.DISCONNECTED && !snapshot.autoReconnectEnabled -> "Offline"
+        else -> "Connecting"
+    }
+    val accent = when {
+        connected -> Color(0xFF70EFD6)
+        snapshot.isPaused -> Color(0xFFDCE5F6)
+        else -> Color(0xFFFFCA83)
+    }
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).border(1.dp, Color.White.copy(.12f), RoundedCornerShape(24.dp))) {
+        SyncWave(Modifier.matchParentSize())
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(8.dp).background(accent, CircleShape))
+                Text(status.uppercase(Locale.ROOT), style = MaterialTheme.typography.labelSmall,
+                    letterSpacing = 1.4.sp, color = accent, fontWeight = FontWeight.Bold)
             }
-        }
-
-        // Attached Bottom mDNS / Network Status Card (paired Mac only)
-        val endpoint = snapshot.mdnsEndpoint ?: snapshot.macEndpoint ?: "Resolving on Wi-Fi…"
-        val isMdns = snapshot.mdnsEndpoint != null
-        GlassCard(
-            shape = segmentedGlassShape(1, 2, outer = 28.dp, inner = 8.dp),
-            onClick = { if (!isConnected) onQuickConnect() },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Icon(
-                    imageVector = EcoSyncIcons.WifiBadge,
-                    contentDescription = null,
-                    tint = if (isConnected || isMdns) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = snapshot.pairedMacName ?: "Paired Mac",
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                            shape = RoundedCornerShape(6.dp),
-                        ) {
-                            Text(
-                                text = if (isMdns) "mDNS" else "TLS PINNED",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
+            Text(snapshot.pairedMacName ?: "Mac", color = Color.White,
+                style = MaterialTheme.typography.headlineSmall, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.fillMaxWidth(.86f))
+            if (connected) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(EcoSyncIcons.WifiBadge, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Text("Wi-Fi", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    snapshot.macBatteryPercent?.let { battery ->
+                        Spacer(Modifier.width(4.dp))
+                        Icon(if (snapshot.macIsCharging) EcoSyncIcons.Bolt else EcoSyncIcons.Battery,
+                            if (snapshot.macIsCharging) "Charging" else "Battery", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Text("$battery%", style = MaterialTheme.typography.labelLarge, color = Color.White)
                     }
-                    Text(
-                        text = endpoint,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
+            } else if (snapshot.isPaused) {
+                Text("Resume to sync with this Mac.", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            } else {
+                FilledTonalButton(onClick = onQuickConnect) { Text("Reconnect") }
             }
         }
     }
@@ -1632,7 +1268,7 @@ private fun AnimatedTransferCompleteCard(
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = if (isOutbound) "Delivered to ${macName ?: "Mac"}" else "Saved to Downloads/EcoSync",
+                        text = if (isOutbound) "Delivered to ${macName ?: "Mac"}" else "Saved to Downloads",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1679,44 +1315,29 @@ private fun QuickGlassActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isDark = isSystemInDarkTheme()
-    val tintColor = when {
+    val colors = MaterialTheme.colorScheme
+    val background = when {
+        !enabled -> colors.surfaceContainer
         highlightTint != null -> highlightTint
-        !enabled -> if (isDark) Color(0xFF141824).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.45f)
-        emphasized -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
-        else -> null
+        emphasized -> colors.primary
+        else -> colors.surfaceContainerHigh
     }
-    val fgColor = when {
-        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-        emphasized -> MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.onSurface
+    val ink = when {
+        !enabled -> colors.onSurface.copy(alpha = .45f)
+        emphasized -> colors.onPrimary
+        else -> colors.onSurface
     }
-    GlassCard(
-        shape = RoundedCornerShape(22.dp),
-        tint = tintColor,
-        contentColor = fgColor,
-        enabled = enabled,
-        onClick = onClick,
-        modifier = modifier.height(78.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+    Surface(onClick = onClick, enabled = enabled, shape = RoundedCornerShape(18.dp),
+        color = background, contentColor = ink, modifier = modifier) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = fgColor, modifier = Modifier.size(22.dp))
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = fgColor,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
+            Icon(icon, null, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1753,7 +1374,7 @@ private fun MacControlsGlassCard(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        "Mac Sound",
+                        "Volume",
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                     )
@@ -1769,7 +1390,7 @@ private fun MacControlsGlassCard(
                         shape = CircleShape,
                     ) {
                         Text(
-                            text = if (macMuted) "Muted" else "Mute",
+                            text = if (macMuted) "Unmute" else "Mute",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1808,7 +1429,7 @@ private fun MacControlsGlassCard(
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        "Mac Display Brightness",
+                        "Brightness",
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.weight(1f),
                     )
@@ -1888,69 +1509,6 @@ private fun StepIconButton(
     }
 }
 
-@Composable
-private fun SegmentedGlassToggleRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    shape: Shape,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    GlassCard(
-        shape = shape,
-        onClick = { onCheckedChange(!checked) },
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(21.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
-        }
-    }
-}
-
-private fun launchQrScanner(
-    activity: ComponentActivity,
-    onSuccess: (PairingQrPayload) -> Unit,
-    onError: (String) -> Unit,
-) {
-    val options = GmsBarcodeScannerOptions.Builder()
-        .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-        .build()
-    GmsBarcodeScanning.getClient(activity, options)
-        .startScan()
-        .addOnSuccessListener { barcode ->
-            val raw = barcode.rawValue
-            if (raw.isNullOrBlank()) {
-                onError("Empty QR payload")
-                return@addOnSuccessListener
-            }
-            try {
-                onSuccess(PairingQrPayload.parse(raw))
-            } catch (e: Exception) {
-                onError("Invalid QR: ${e.message}")
-            }
-        }
-        .addOnFailureListener { e ->
-            onError("QR scan failed: ${e.message}")
-        }
-}
-
 private fun checkLocalNetPermission(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < 37) return true
     return ContextCompat.checkSelfPermission(
@@ -2024,5 +1582,72 @@ private fun openBatteryOptimizationSettings(activity: ComponentActivity) {
         activity.startActivity(intent)
     } catch (_: Exception) {
         activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+}
+
+@Composable
+private fun NearbyMacCard(service: EcoSyncService, snapshot: ServiceStatusSnapshot, pair: (NearbyMac) -> Unit) {
+    val owner = LocalLifecycleOwner.current
+    val visible by service.nearbyEnabled.collectAsState()
+    val phoneName by service.nearbyName.collectAsState()
+    val savedId = remember(service, snapshot.phase, snapshot.pairedMacName) { service.savedMacId() }
+    var refresh by remember { mutableIntStateOf(0) }
+    var macs by remember { mutableStateOf(emptyList<NearbyMac>()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(owner, service, refresh) {
+        var browser: NearbyMacBrowser? = null
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    error = null
+                    macs = emptyList()
+                    browser = NearbyMacBrowser(service) { list, problem ->
+                        macs = list
+                        error = problem
+                    }.also { it.start() }
+                }
+                Lifecycle.Event.ON_STOP -> browser?.stop()
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            browser?.stop()
+        }
+    }
+    GlassCard(shape = RoundedCornerShape(24.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (snapshot.phase == ConnectionPhase.CONNECTED) "Nearby devices" else "Nearby Macs", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { refresh++; service.refreshVisibility() }) { Text("Rescan") }
+            }
+            if (macs.isEmpty() && snapshot.phase != ConnectionPhase.CONNECTED) {
+                Text(error ?: "Looking for Macs running Orbit on this network…", style = MaterialTheme.typography.bodySmall)
+            }
+            macs.filterNot { it.id.equals(savedId, true) && snapshot.phase == ConnectionPhase.CONNECTED }.forEach { mac ->
+                val saved = mac.id.equals(savedId, ignoreCase = true)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(EcoSyncIcons.MacLaptop, contentDescription = null)
+                    Text(mac.name, Modifier.weight(1f), maxLines = 2, style = MaterialTheme.typography.bodyMedium)
+                    if (saved && snapshot.phase == ConnectionPhase.CONNECTED) {
+                        Text("Connected", color = EcoSyncColors.ConnectedGreen, style = MaterialTheme.typography.labelMedium)
+                    } else {
+                        FilledTonalButton(onClick = { if (saved) service.reconnectNow() else pair(mac) }) {
+                            Text(if (saved) "Reconnect" else "Connect")
+                        }
+                    }
+                }
+            }
+            HorizontalDivider()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Visible to nearby Macs", style = MaterialTheme.typography.bodyMedium)
+                    Text(if (visible) phoneName ?: "Unavailable · try Rescan" else "Hidden on this network",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = visible, onCheckedChange = service::setNearbyEnabled)
+            }
+        }
     }
 }

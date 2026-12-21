@@ -41,7 +41,7 @@ private struct MenuBarPillImageView: View {
                         .monospacedDigit()
                 }
             } else {
-                Text("EcoSync")
+                Text("Orbit")
                     .font(.system(size: 12, weight: .medium))
             }
         }
@@ -60,7 +60,7 @@ private struct MenuBarPillImageView: View {
             nsImage.isTemplate = true
             return nsImage
         }
-        return NSImage(systemSymbolName: isConnected ? "iphone" : "iphone.slash", accessibilityDescription: "EcoSync") ?? NSImage()
+        return NSImage(systemSymbolName: isConnected ? "iphone" : "iphone.slash", accessibilityDescription: "Orbit") ?? NSImage()
     }
 }
 
@@ -100,7 +100,7 @@ struct EcoSyncMacApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("EcoSync", id: "main") {
+        Window("Orbit", id: "main") {
             MainCompanionView(
                 appState: appDelegate.appState,
                 openPairWindow: {
@@ -114,7 +114,7 @@ struct EcoSyncMacApp: App {
             )
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 900, height: 580)
+        .defaultSize(width: 954, height: 644)
 
         Window("Pair Android Device", id: "pair") {
             PairingWindowView(appState: appDelegate.appState)
@@ -126,7 +126,7 @@ struct EcoSyncMacApp: App {
         }
         .defaultSize(width: 440, height: 480)
 
-        Window("EcoSync Events (Last 50)", id: "events") {
+        Window("Orbit Events (Last 50)", id: "events") {
             EventsWindowView(appState: appDelegate.appState)
         }
         .defaultSize(width: 580, height: 380)
@@ -136,6 +136,10 @@ struct EcoSyncMacApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let appState = AppState()
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if appState.nearbyError != nil { appState.scanNearbyPhones() }
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CommandLine.arguments.contains("--lan-test") {
@@ -214,20 +218,20 @@ private struct MenuBarPopoverView: View {
                 // Top Row: EcoSync Menu + Connection Pill + Open Window Button
                 HStack(spacing: 8) {
                     Menu {
-                        Button("Open EcoSync Window", action: openMainWindow)
-                        Button("Pair Device…", action: openPairWindow)
+                        Button("Open Orbit Window", action: openMainWindow)
+                        Button("Show pairing code…", action: openPairWindow)
                             .disabled(!appState.isListenerReady)
                         Divider()
                         Button("History (\(appState.notificationHistory.count))", action: openHistoryWindow)
                         Button("Events", action: openEventsWindow)
                         if appState.pairedDeviceName != nil || appState.isConnected {
                             Divider()
-                            Button("Unpair Device", role: .destructive) {
-                                appState.unpair()
+                            Button("Forget phone…", role: .destructive) {
+                                appState.confirmForgetPhone()
                             }
                         }
                         Divider()
-                        Button("Quit EcoSync") {
+                        Button("Quit Orbit") {
                             NSApplication.shared.terminate(nil)
                         }
                         .keyboardShortcut("q")
@@ -237,19 +241,19 @@ private struct MenuBarPopoverView: View {
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .fill(
                                         LinearGradient(
-                                            colors: [Color.cyan, Color.blue],
+                                            colors: [SyncPalette.mint, Color.cyan],
                                             startPoint: .topLeading,
                                             endPoint: .bottomTrailing
                                         )
                                     )
                                     .frame(width: 26, height: 26)
-                                Image(systemName: "arrow.triangle.2.circlepath")
+                                Image(systemName: "waveform.path")
                                     .font(.system(size: 13, weight: .bold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(SyncPalette.ink)
                             }
 
                             HStack(spacing: 3) {
-                                Text("EcoSync")
+                                Text("Orbit")
                                     .font(.system(size: 14, weight: .semibold))
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 10, weight: .semibold))
@@ -282,43 +286,15 @@ private struct MenuBarPopoverView: View {
                     .buttonStyle(.plain)
                     .help("Connection & Pairing Info")
                     .popover(isPresented: $showConnectionPopover, arrowEdge: .bottom) {
-                        let hostIP = appState.pairingHost ?? QRCodeGenerator.primaryWiFiIPv4() ?? "127.0.0.1"
                         VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text("Device")
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text(appState.displayPhoneName)
-                                    .fontWeight(.medium)
+                            Label(appState.displayPhoneName, systemImage: "iphone").font(.headline)
+                            Text(appState.isConnected ? "Connected over local Wi-Fi" : "Waiting for your phone")
+                                .foregroundStyle(.secondary)
+                            Button(appState.pairedDeviceName == nil ? "Show pairing code" : "Open Orbit") {
+                                showConnectionPopover = false
+                                if appState.pairedDeviceName == nil { openPairWindow() } else { openMainWindow() }
                             }
-                            HStack {
-                                Text("IP Address")
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text("\(hostIP):\(String(appState.boundPort))")
-                                    .font(.caption.monospacedDigit().weight(.semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Color.accentColor, in: Capsule())
-                            }
-                            Divider()
-                            HStack(spacing: 8) {
-                                Button("Pair Device") {
-                                    showConnectionPopover = false
-                                    openPairWindow()
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(!appState.isListenerReady)
-                                if appState.pairedDeviceName != nil || appState.isConnected {
-                                    Button("Unpair") {
-                                        showConnectionPopover = false
-                                        appState.unpair()
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.red)
-                                }
-                            }
+                            .buttonStyle(.borderedProminent)
                         }
                         .font(.caption)
                         .padding(12)
@@ -336,10 +312,16 @@ private struct MenuBarPopoverView: View {
                             .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
                     }
                     .buttonStyle(.plain)
-                    .help("Open EcoSync Window")
+                    .help("Open Orbit Window")
                 }
 
-                // Middle Row: 3 Circular Glass Quick Actions (Clipboard, Send File, Notifications)
+                HStack(spacing: 7) {
+                    Circle().fill(appState.isConnected ? SyncPalette.mint : Color.orange).frame(width: 7, height: 7)
+                    Text(appState.displayPhoneName).font(.headline).lineLimit(1)
+                    Spacer()
+                    Text(appState.isConnected ? "Connected" : "Offline").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 6)
                 HStack(spacing: 10) {
                     popoverCircleButton(
                         icon: appState.autoSyncClipboard ? "doc.on.clipboard.fill" : "doc.on.clipboard",
@@ -492,7 +474,8 @@ private struct MenuBarPopoverView: View {
             .overlay(Capsule().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
         }
         .padding(10)
-        .frame(width: 296)
+        .frame(width: 324)
+        .preferredColorScheme(.dark)
     }
 
     private func popoverCircleButton(
@@ -504,25 +487,18 @@ private struct MenuBarPopoverView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(isActive ? Color.accentColor : Color.primary.opacity(disabled ? 0.35 : 0.9))
-                    .frame(width: 34, height: 34)
-                    .background(Color.primary.opacity(isActive ? 0.14 : 0.08), in: Circle())
-                    .overlay(
-                        Circle().strokeBorder(
-                            isActive ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.14),
-                            lineWidth: isActive ? 1.25 : 0.75
-                        )
-                    )
-                if hasBadge {
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 6, height: 6)
-                        .offset(x: -5, y: 5)
-                }
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 16, weight: .medium))
+                    .overlay(alignment: .topTrailing) {
+                        if hasBadge { Circle().fill(.orange).frame(width: 6, height: 6).offset(x: 4, y: -2) }
+                    }
+                Text(icon.hasPrefix("doc") ? "Clipboard" : (icon.hasPrefix("bell") ? "Alerts" : "Send file"))
+                    .font(.caption.weight(.medium))
             }
+            .frame(maxWidth: .infinity, minHeight: 62)
+            .foregroundStyle(isActive ? SyncPalette.mint : Color.primary.opacity(disabled ? 0.4 : 0.92))
+            .background(isActive ? SyncPalette.mint.opacity(0.10) : Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
         .disabled(disabled)

@@ -48,7 +48,7 @@ class ClipboardSyncHelper(private val selfDeviceId: String) {
     fun applyToSystemClipboard(context: Context, payload: ClipSetPayload): Boolean {
         if (!shouldApplyRemote(payload)) return false
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        cm.setPrimaryClip(ClipData.newPlainText("EcoSync", payload.text))
+        cm.setPrimaryClip(ClipData.newPlainText("Orbit", payload.text))
         return true
     }
 

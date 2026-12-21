@@ -20,6 +20,7 @@ object NsdMatcher {
     const val SERVICE_TYPE = "_ecosync._tcp."
 
     fun decodeDeviceId(txtAttributes: Map<String, ByteArray?>): String? {
+        if (txtAttributes["role"]?.toString(Charsets.UTF_8) == "phone") return null
         val raw = txtAttributes["deviceId"] ?: return null
         return String(raw, Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
     }
@@ -47,6 +48,9 @@ class NsdDiscoveryCoordinator(
     private val isRunning = AtomicBoolean(false)
     private var timeoutFuture: ScheduledFuture<*>? = null
 
+    private var currentScan: AtomicBoolean? = null
+
+    @Synchronized
     fun discover(
         timeoutMs: Long,
         onResult: (DiscoveredHost?) -> Unit,
@@ -54,12 +58,14 @@ class NsdDiscoveryCoordinator(
         stop()
         isRunning.set(true)
         val completed = AtomicBoolean(false)
+        currentScan = completed
 
         fun finish(result: DiscoveredHost?) {
-            if (completed.compareAndSet(false, true)) {
+            synchronized(this@NsdDiscoveryCoordinator) {
+                if (completed.get()) return
                 stop()
-                onResult(result)
             }
+            onResult(result)
         }
 
         timeoutFuture = timeoutScheduler.schedule(
@@ -96,7 +102,10 @@ class NsdDiscoveryCoordinator(
         )
     }
 
+    @Synchronized
     fun stop() {
+        currentScan?.set(true)
+        currentScan = null
         isRunning.set(false)
         timeoutFuture?.cancel(false)
         timeoutFuture = null

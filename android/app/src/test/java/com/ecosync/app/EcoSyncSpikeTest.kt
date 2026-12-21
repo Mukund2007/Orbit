@@ -62,6 +62,89 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.security.auth.x500.X500Principal
 
 class EcoSyncSpikeTest {
+    @Test
+    fun wallpaperImageFitsWebSocketEnvelopeAndPreservesSource() {
+        val bytes = ByteArray(45_000) { -1 }
+        val payload = WallpaperSyncPayload(
+            java.util.Base64.getEncoder().encodeToString(bytes), BinaryChunkCodec.sha256Hex(bytes), "system",
+        )
+        val text = EnvelopeBuilder.buildWallpaperSync(payload)
+        assertTrue(text.toByteArray().size <= 65_536)
+        assertEquals(payload, WallpaperSyncPayload.fromJson(EnvelopeHeader.parse(text).payload))
+    }
+
+    @Test
+    fun nearbyRetryOnlyTargetsSavedMac() {
+        assertFalse(NsdMatcher.matchesDeviceId(mapOf(
+            "deviceId" to "mac-1".toByteArray(), "role" to "phone".toByteArray()
+        ), "mac-1"))
+        val protocol = com.ecosync.app.network.NearbyProtocol
+        val hint = "EcoSync/1 reconnect mac-1"
+        assertTrue(protocol.accepts(hint, "mac-1"))
+        assertFalse(protocol.accepts(hint, null))
+        assertFalse(protocol.accepts(hint, "mac-2"))
+        assertFalse(protocol.accepts("$hint extra", "mac-1"))
+        assertTrue(protocol.phoneName("M".repeat(100), "123abc").length <= 63)
+        assertEquals("Android - 123abc", protocol.phoneName("", "123abc"))
+    }
+
+    @Test
+    fun visibilityNameIsOptionalInDeviceState() {
+        val state = DeviceStatePayload(0.5, false)
+        val hidden = EnvelopeHeader.parse(EnvelopeBuilder.buildDeviceState(state))
+        assertFalse(hidden.payload.has("nearbyName"))
+        val visible = EnvelopeHeader.parse(EnvelopeBuilder.buildDeviceState(state, "Android - abc123"))
+        assertEquals("Android - abc123", visible.payload.getString("nearbyName"))
+    }
+
+    @Test
+    fun cancelledScanCannotStopItsReplacement() {
+        val failures = mutableListOf<(Int) -> Unit>()
+        val transport = object : com.ecosync.app.network.NsdDiscoveryTransport {
+            override fun startDiscovery(
+                onStarted: () -> Unit,
+                onServiceFound: (String, String, ((com.ecosync.app.network.DiscoveredHost?) -> Unit) -> Unit) -> Unit,
+                onStartFailed: (Int) -> Unit,
+            ) {
+                failures.add(onStartFailed)
+            }
+
+            override fun stopDiscovery() = Unit
+        }
+        val coordinator = com.ecosync.app.network.NsdDiscoveryCoordinator(transport)
+        val results = mutableListOf<String>()
+        coordinator.discover(10_000L) { results.add("old") }
+        coordinator.discover(10_000L) { results.add("new") }
+        failures.first()(1)
+        assertTrue(results.isEmpty())
+        failures.last()(1)
+        assertEquals(listOf("new"), results)
+    }
+
+    @Test
+    fun supersededDiscoveryCannotOpenAnotherSocket() {
+        val guard = ConnectSingleFlightGuard()
+        val old = guard.tryBegin(false)!!
+        val current = guard.tryBegin(false, preempt = true)!!
+        assertFalse(guard.owns(old))
+        assertTrue(guard.owns(current))
+        guard.release(current)
+        assertFalse(guard.owns(current))
+    }
+
+    @Test
+    fun preHelloRejectionPreservesPairingButInvalidSecretsStillRequirePairing() {
+        val policy = com.ecosync.app.network.ErrorActionPolicy
+        for (message in listOf("Authenticate with hello first", "Not authenticated")) {
+            assertTrue(policy.decide("UNAUTHORIZED", true, true, message) is com.ecosync.app.network.ErrorRecoveryAction.Reconnect)
+            assertTrue(policy.decide("UNAUTHORIZED", true, false, message) is com.ecosync.app.network.ErrorRecoveryAction.StopWithFatalMessage)
+        }
+        for (message in listOf("Invalid deviceSecret", "Unknown deviceId", "No paired device")) {
+            assertEquals(com.ecosync.app.network.ErrorRecoveryAction.ClearCredentialsAndStop,
+                policy.decide("UNAUTHORIZED", true, true, message))
+        }
+    }
+
 
     private val validFingerprint = (0 until 32).joinToString(":") { "%02X".format(it) }
 
