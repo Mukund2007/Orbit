@@ -16,20 +16,22 @@ This audit covers the current Android app, macOS app, visible interactive contro
 2. **Wallpaper quality.** The phone sends a JPEG scaled to at most 480 × 960 and 45 KB. This reliably sends the actual wallpaper scene, but it is visibly lower resolution and lossy on a large Mac display. High-resolution transfer needs a chunked image protocol or another bounded transfer path.
 3. **Android release signing.** `assembleRelease` succeeds, but the produced `app-release-unsigned.apk` is unsigned. A release keystore and protected signing configuration are needed for Play App Signing upload and stable update identity. The example keystore properties file is only a template.
 4. **Mac distribution signing.** The Mac app builds and runs locally. Public direct distribution requires Developer ID signing and notarization. Mac App Store distribution requires App Store signing and review.
-5. **GitHub setup.** The working copy has no Git remote and no GitHub Actions workflows. Separate Android and Mac build/release workflows still need to be added after the repository visibility is chosen. The GitHub account is authenticated locally, but no repository is connected here.
-6. **Versioning.** Android is at version code 1 and version name 0.1.0. Increase the version code for each Play update. Decide a matching release scheme for Mac.
+5. **GitHub releases.** The public [Orbit repository](https://github.com/Mukund2007/Orbit) now contains both apps in one repo and has separate Android and macOS CI workflows. These validate builds and tests but do not publish downloadable app packages yet.
+6. **Versioning and licensing.** Android is at version code 1 and version name 0.1.0. Increase the version code for each Play update. Decide a matching release scheme for Mac. No open-source license is included. Add a license if you want other people to reuse or modify the source.
 
 ## Control review
 
-The visible Mac buttons and Android actions were traced to handlers for pairing and reconnecting, local-network and notification permissions, call actions, device controls, file transfer, clipboard sync, notification filters, diagnostics, and app navigation. Actions are intentionally disabled when the phone or Mac is disconnected or when a required permission is missing. The Android disabled `Connected` action was the misleading status control found and changed above. I did not find a visible placeholder button with an empty action handler in the reviewed screens.
+The visible Mac buttons and Android actions were traced to handlers for pairing and reconnecting, local-network and notification permissions, call actions, device controls, file transfer, clipboard sync, notification filters, diagnostics, and app navigation. Actions are intentionally disabled when the phone or Mac is disconnected or when a required permission is missing. The Android disabled `Connected` action was the misleading status control found and changed above. I did not find a visible placeholder button with an empty action handler in the reviewed screens. The device test covers Home and Settings navigation. Destructive and permission-dependent flows were inspected in code but not manually triggered on the phone.
 
 ## Verification run
 
 - Android debug, Android instrumentation-test APK, release APK, and unit-test tasks build locally. The unit suite has 47 tests.
 - Android release output is currently unsigned.
 - Android on-device dashboard and Settings navigation passed on the Samsung after the connected-status and reconnect-label changes.
-- Mac debug app builds locally and launches under the Orbit display name.
-- The Mac full test suite passed on the local Mac with 65 tests and no test failures. The sound-alert initializer and test connection callback were updated to address Swift 6 concurrency warnings. The final test run is pending.
+- The Mac debug app builds locally, includes its Orbit app icon, and launches under the Orbit display name.
+- The Mac full test suite passed on the local Mac with 65 tests and no test failures. The sound-alert initializer and test connection callback were updated to address Swift 6 concurrency warnings.
+- After the Mac restart, the Samsung reconnected over Wi-Fi. Logs show wallpaper sync and heartbeat replies on the live connection.
+- GitHub Actions started separate Android and macOS workflow runs after publication. Their hosted-runner results are pending.
 
 ## Before a friend-facing release
 
@@ -37,5 +39,5 @@ The visible Mac buttons and Android actions were traced to handlers for pairing 
 - Set up Android release signing and protect credentials in GitHub Actions secrets.
 - Set up Mac Developer ID signing and notarization credentials, or choose Mac App Store distribution.
 - Add separate release outputs, such as `Orbit-Android.aab` and `Orbit-macOS.dmg`, with per-platform notes and checksums.
-- Create separate Android and Mac release workflows and test them against a GitHub repository.
+- After Android and Mac signing is configured, add separate release workflows that upload an Android App Bundle and a notarized Mac download. The repository currently has separate CI workflows only.
 - Test installation, upgrade, pairing, reconnection, wallpaper, notifications, and device-control permissions on more than one Android model and macOS release.
