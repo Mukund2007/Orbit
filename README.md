@@ -58,7 +58,7 @@ ecosync/
 
 Get Orbit from the [GitHub Releases page](https://github.com/Mukund2007/Orbit/releases). The Mac release will be an `Orbit-macOS.dmg`. Open the disk image, drag **Orbit** into **Applications**, then launch it. The Android release will be a separate APK for direct installation, with an AAB reserved for Google Play.
 
-Installers will appear after Mac Developer ID signing and Apple notarization are configured. The repo currently has source and CI builds, with no friend-ready installer files yet.
+The Mac installer will appear after Developer ID signing and Apple notarization are configured. Android release packages need their own signing setup. The repo currently has source and CI builds, with no friend-ready installer files yet.
 
 Developers can find local build and test commands in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
