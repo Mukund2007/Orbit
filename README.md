@@ -56,6 +56,10 @@ ecosync/
 
 ## Build, Test & Run
 
+### Downloads
+
+Orbit's source is public, but installable GitHub releases are not available yet. The [Releases page](https://github.com/Mukund2007/Orbit/releases) will carry separate Android and macOS packages after platform signing is configured.
+
 ### macOS
 ```bash
 cd macos
