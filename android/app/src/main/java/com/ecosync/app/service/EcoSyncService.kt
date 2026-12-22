@@ -1583,7 +1583,10 @@ class EcoSyncService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Orbit")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(
+                if (_status.value.phase == ConnectionPhase.CONNECTED) com.ecosync.app.R.drawable.ic_connected_laptop
+                else android.R.drawable.stat_notify_sync
+            )
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .build()

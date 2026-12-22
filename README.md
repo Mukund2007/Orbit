@@ -2,8 +2,8 @@
 
 ## Preview downloads
 
-- [Orbit for Android 10+ · 0.1.2 APK](https://github.com/Mukund2007/Orbit/releases/download/preview-0.1.2/Orbit-Android.apk) — install over 0.1.1 to keep your pairing. Let Play Protect scan the APK if prompted. This preview uses wallpaper colors and omits notification mirroring, call controls, contacts and all-files access.
-- [Orbit for Mac · 0.1.0 DMG](https://github.com/Mukund2007/Orbit/releases/download/preview-0.1.2/Orbit-macOS.dmg) — this preview is not notarized. Read the [release notice](https://github.com/Mukund2007/Orbit/releases/tag/preview-0.1.2) before installing.
+- [Orbit for Android 10+ · 0.1.3 APK](https://github.com/Mukund2007/Orbit/releases/download/preview-0.1.3/Orbit-Android.apk) — install over 0.1.1 to keep your pairing. Let Play Protect scan the APK if prompted. This preview uses wallpaper colors and omits notification mirroring, call controls, contacts and all-files access.
+- [Orbit for Mac · 0.1.0 DMG](https://github.com/Mukund2007/Orbit/releases/download/preview-0.1.3/Orbit-macOS.dmg) — this preview is not notarized. Read the [release notice](https://github.com/Mukund2007/Orbit/releases/tag/preview-0.1.3) before installing.
 
 
 Orbit connects **Android** (Kotlin + Jetpack Compose, `minSdk 29`, `targetSdk 37`) and **macOS** (Swift + SwiftUI, macOS `14.0+`) over a pinned **TLS 1.3 WebSocket** with **Bonjour / mDNS (`_ecosync._tcp`)** discovery. Devices communicate over the local network without a cloud relay.

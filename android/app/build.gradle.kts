@@ -37,8 +37,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 29
         targetSdk = 37
-        versionCode = if (lite) 3 else 1
-        versionName = if (lite) "0.1.2" else "0.1.0"
+        versionCode = if (lite) 4 else 1
+        versionName = if (lite) "0.1.3" else "0.1.0"
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
     }
 
