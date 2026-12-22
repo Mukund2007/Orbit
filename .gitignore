@@ -29,3 +29,5 @@ keystore.properties
 
 # Generated release packages
 dist/
+
+/android/lite-keystore.properties

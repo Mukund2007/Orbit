@@ -5,7 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val keystorePropsFile = rootProject.file("keystore.properties")
+val keystorePropsFile = rootProject.file(if (providers.gradleProperty("orbitLite").orNull == "true") "lite-keystore.properties" else "keystore.properties")
 val keystoreProps = Properties().apply {
     if (keystorePropsFile.exists()) {
         keystorePropsFile.inputStream().use { load(it) }
@@ -24,17 +24,21 @@ val gitSha: String = try {
     "unknown"
 }
 
+val lite = providers.gradleProperty("orbitLite").orNull == "true"
+
 android {
+    if (lite) sourceSets.getByName("main").manifest.srcFile("src/lite/AndroidManifest.xml")
     namespace = "com.ecosync.app"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.ecosync.app"
+        applicationId = if (lite) "com.ecosync.app.lite" else "com.ecosync.app"
+        buildConfigField("boolean", "LITE", lite.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 29
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = if (lite) 2 else 1
+        versionName = if (lite) "0.1.1" else "0.1.0"
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
     }
 

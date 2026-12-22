@@ -579,7 +579,7 @@ private fun OnboardingScreen(
                 onAction = onRequestBatteryExemption,
             )
             val hasCallReady = hasPhoneStatePerm && hasAnswerCallPerm
-            ChecklistGlassCard(
+            if (!BuildConfig.LITE) ChecklistGlassCard(
                 title = "Phone & Call Detection",
                 subtitle = when {
                     hasCallReady -> "Call ringing, timer & Answer/End enabled"
@@ -950,7 +950,7 @@ private fun HomeGlassScreen(
         }
 
         // Quick Missing-Permissions Banner
-        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || !hasNotifAccess || !hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm) {
+        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || (!BuildConfig.LITE && (!hasNotifAccess || !hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm))) {
             GlassCard(
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -973,7 +973,7 @@ private fun HomeGlassScreen(
                             FilledTonalButton(onClick = onOpenAppSettings, shape = RoundedCornerShape(14.dp)) { Text("App Settings") }
                         }
                     }
-                    if (!hasNotifAccess) {
+                    if (!BuildConfig.LITE && !hasNotifAccess) {
                         FilledTonalButton(
                             onClick = onOpenNotifListenerSettings,
                             shape = RoundedCornerShape(14.dp),
@@ -982,7 +982,7 @@ private fun HomeGlassScreen(
                             Text("Enable Notification Access")
                         }
                     }
-                    if (!hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm) {
+                    if (!BuildConfig.LITE && (!hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm)) {
                         FilledTonalButton(
                             onClick = onRequestAnswerCallPerm,
                             shape = RoundedCornerShape(14.dp),

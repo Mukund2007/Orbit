@@ -1,5 +1,11 @@
 # Orbit — Android ↔ macOS Local Wi-Fi Companion
 
+## Preview downloads
+
+- [Android 10+ · Orbit Lite 0.1.1 APK](https://github.com/Mukund2007/Orbit/releases/download/lite-0.1.1/Orbit-Lite-0.1.1.apk) — open the APK and let Play Protect scan it if prompted. Lite pairs separately and uses wallpaper colors. It omits notification mirroring, call controls, contacts and all-files access.
+- [Mac · Orbit 0.1.0 DMG](https://github.com/Mukund2007/Orbit/releases/tag/preview-0.1.0) — this preview is not notarized. Read the release notice before installing.
+
+
 Orbit connects **Android** (Kotlin + Jetpack Compose, `minSdk 29`, `targetSdk 37`) and **macOS** (Swift + SwiftUI, macOS `14.0+`) over a pinned **TLS 1.3 WebSocket** with **Bonjour / mDNS (`_ecosync._tcp`)** discovery. Devices communicate over the local network without a cloud relay.
 
 ---
@@ -54,11 +60,7 @@ ecosync/
 
 ---
 
-## Download and Install
-
-Get Orbit from the [GitHub Releases page](https://github.com/Mukund2007/Orbit/releases). The Mac release will be an `Orbit-macOS.dmg`. Open the disk image, drag **Orbit** into **Applications**, then launch it. The Android release will be a separate APK for direct installation, with an AAB reserved for Google Play.
-
-The Mac installer will appear after Developer ID signing and Apple notarization are configured. Android release packages need their own signing setup. The repo currently has source and CI builds, with no friend-ready installer files yet.
+## Development
 
 Developers can find local build and test commands in [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
