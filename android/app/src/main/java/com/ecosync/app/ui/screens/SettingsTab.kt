@@ -207,11 +207,11 @@ private fun SettingsMainView(
         mutableStateOf(snapshot.androidDeviceName.ifEmpty { Build.MODEL ?: "Android Device" })
     }
     val localIp = remember(snapshot.phase) { findLocalSiteIpv4() }
-    val allGranted = hasLocalNetPerm && hasNotifPerm && (BuildConfig.LITE || (hasNotifAccess &&
+    val allGranted = hasLocalNetPerm && hasNotifPerm && hasNotifAccess && (BuildConfig.LITE || (
         hasPhoneStatePerm && hasAnswerCallPerm && hasContactsPerm)) && isBatteryExempt
     val isPaired = snapshot.pairedMacName != null || snapshot.phase == ConnectionPhase.CONNECTED
 
-    if (!BuildConfig.LITE) LaunchedEffect(filterStore) {
+    LaunchedEffect(filterStore) {
         val apps = withContext(Dispatchers.IO) {
             val loaded = NotificationFilterStore.loadInstalledApps(context)
             filterStore.syncInstalledApps(loaded.map { it.packageName to it.appName })
@@ -247,7 +247,7 @@ private fun SettingsMainView(
                 shape = segmentedGlassShape(0, 3),
                 onClick = onOpenPermissions,
             )
-            if (!BuildConfig.LITE) GlassNavRow(
+            GlassNavRow(
                 icon = Icons.Rounded.Notifications,
                 iconTint = MaterialTheme.colorScheme.primary,
                 title = "Notification Apps",
@@ -277,7 +277,7 @@ private fun SettingsMainView(
                 onClick = { requestAddClipboardTile(context) },
                 modifier = Modifier.weight(1f),
             )
-            if (!BuildConfig.LITE) GlassQuickSetupTile(
+            GlassQuickSetupTile(
                 icon = Icons.Rounded.Notifications,
                 title = "Notification\nAccess",
                 actionHint = if (hasNotifAccess) "Granted" else "Enable",
@@ -464,10 +464,14 @@ private fun SettingsMainView(
                 shape = segmentedGlassShape(1, 3),
                 onCheckedChange = onToggleAutoSyncClipboard,
             )
-            if (!BuildConfig.LITE) GlassToggleItem(
+            GlassToggleItem(
                 icon = Icons.Rounded.Notifications,
-                title = "Mirror Notifications & Calls",
-                subtitle = if (hasNotifAccess) "Popups, replies & calls on Mac" else "Notification Access needed",
+                title = if (BuildConfig.LITE) "Mirror Notifications" else "Mirror Notifications & Calls",
+                subtitle = when {
+                    !hasNotifAccess -> "Allow notification access, then turn on mirroring"
+                    BuildConfig.LITE -> "Show phone notifications on your Mac"
+                    else -> "Popups, replies & calls on Mac"
+                },
                 checked = snapshot.mirrorNotifications && hasNotifAccess,
                 shape = segmentedGlassShape(2, 3),
                 onCheckedChange = onToggleMirrorNotifications,
@@ -677,9 +681,9 @@ private fun PermissionsHubView(
                 secondaryLabel = if (!hasLocalNetPerm) "Settings" else null,
                 onSecondary = onOpenAppSettings,
             )
-            if (!BuildConfig.LITE) PermissionRowCard(
+            PermissionRowCard(
                 title = "Notification Access",
-                subtitle = if (hasNotifAccess) "Notification Listener enabled" else "For sideloaded APKs: App Info → ⋮ → Allow restricted settings",
+                subtitle = if (hasNotifAccess) "Notification Listener enabled" else "Lets Orbit read notifications for your paired Mac",
                 granted = hasNotifAccess,
                 actionLabel = "Open",
                 shape = segmentedGlassShape(1, 5),
@@ -965,7 +969,7 @@ private fun NotificationAppsView(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "$enabledCount on · $mutedCount muted (calls never blocked)",
+                "$enabledCount on · $mutedCount muted",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -950,7 +950,7 @@ private fun HomeGlassScreen(
         }
 
         // Quick Missing-Permissions Banner
-        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || (!BuildConfig.LITE && (!hasNotifAccess || !hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm))) {
+        if (!hasLocalNetPerm || snapshot.phase == ConnectionPhase.PERMISSION_MISSING || !hasNotifAccess || (!BuildConfig.LITE && (!hasAnswerCallPerm || !hasPhoneStatePerm || !hasContactsPerm))) {
             GlassCard(
                 shape = RoundedCornerShape(24.dp),
                 modifier = Modifier.fillMaxWidth(),
@@ -973,7 +973,7 @@ private fun HomeGlassScreen(
                             FilledTonalButton(onClick = onOpenAppSettings, shape = RoundedCornerShape(14.dp)) { Text("App Settings") }
                         }
                     }
-                    if (!BuildConfig.LITE && !hasNotifAccess) {
+                    if (!hasNotifAccess) {
                         FilledTonalButton(
                             onClick = onOpenNotifListenerSettings,
                             shape = RoundedCornerShape(14.dp),

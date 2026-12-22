@@ -122,6 +122,7 @@ class EcoSyncNotificationListener : NotificationListenerService() {
             ?: extras.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
 
         val isCall = notif.category == Notification.CATEGORY_CALL || isCallStyleNotification(extras)
+        if (com.ecosync.app.BuildConfig.LITE && isCall) return
         val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
         val isGroupSummary = (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
         val rankingVisibility = rankingMap?.let { map ->
